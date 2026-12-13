@@ -1,0 +1,56 @@
+<?php
+namespace App\Services;
+
+use App\Exceptions\ApiException;
+use App\Models\{Order, OrderCheckoutAttempt, Payment};
+use Illuminate\Support\Facades\DB;
+
+class OrderCheckoutService
+{
+    public function checkout(int $userId, string $tradeNo, int $paymentId, ?string $clientToken = null): array
+    {
+        $claim = DB::transaction(function () use ($userId, $tradeNo, $paymentId) {
+            $order = Order::where('trade_no', $tradeNo)->where('user_id', $userId)->lockForUpdate()->first();
+            if (!$order || (int) $order->status !== Order::STATUS_PENDING) {
+                throw new ApiException('Order does not exist or has been paid');
+            }
+            if ((int) $order->total_amount <= 0) return ['free' => $order];
+            $existing = OrderCheckoutAttempt::where('order_id', $order->id)->first();
+            if ($existing) {
+                if ((int) $existing->payment_id !== $paymentId) throw new ApiException('Payment method is already reserved for this order', 409);
+                if ($existing->state === 'ready') return ['result' => $existing->result];
+                throw new ApiException('Checkout is in progress or awaiting reconciliation; retrying the gateway is disabled', 409);
+            }
+            $payment = Payment::whereKey($paymentId)->where('enable', true)->first();
+            if (!$payment) throw new ApiException('Payment method is not available');
+            $fee = (int) round($order->total_amount * ($payment->handling_fee_percent / 100) + $payment->handling_fee_fixed);
+            if ($fee < 0) throw new ApiException('Invalid payment handling fee');
+            $order->payment_id = $paymentId;
+            $order->handling_amount = $fee;
+            $order->saveOrFail();
+            $attempt = OrderCheckoutAttempt::create(['order_id' => $order->id, 'payment_id' => $paymentId, 'state' => 'pending']);
+            return compact('order', 'payment', 'attempt');
+        });
+        if (isset($claim['free'])) {
+            if (!(new OrderService($claim['free']))->paid($claim['free']->trade_no)) throw new ApiException('Payment fulfillment failed');
+            return ['type' => -1, 'data' => true];
+        }
+        if (isset($claim['result'])) return $claim['result'];
+        try {
+            // Commit the reservation before the network call. A crash cannot cause an automatic second charge.
+            $gateway = app()->makeWith(PaymentService::class, ['method' => $claim['payment']->payment, 'id' => $claim['payment']->id]);
+            $result = $gateway->pay([
+                'trade_no' => $claim['order']->trade_no,
+                'total_amount' => $claim['order']->total_amount + $claim['order']->handling_amount,
+                'user_id' => $userId, 'stripe_token' => $clientToken,
+            ]);
+            if (!isset($result['type'], $result['data'])) throw new \RuntimeException('Invalid gateway response');
+            $claim['attempt']->update(['state' => 'ready', 'result' => $result]);
+            return $result;
+        } catch (\Throwable $e) {
+            // Do not retry an ambiguous network result; a valid callback can still fulfill the order.
+            $claim['attempt']->update(['state' => 'unknown']);
+            throw new ApiException('Gateway result is uncertain; this order needs reconciliation before another checkout', 409);
+        }
+    }
+}

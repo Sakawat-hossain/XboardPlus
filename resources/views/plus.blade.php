@@ -1,0 +1,1 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>XboardPlus</title><link rel="stylesheet" href="/plus/app.css"></head><body><div id="app"></div><script>window.PLUS={admin:{{ $admin ? 'true' : 'false' }},path:@json($path)};</script><script type="module" src="/plus/app.js"></script></body></html>

@@ -1,0 +1,1 @@
+XboardPlus is derived from the supplied MIT-licensed Xboard source. Original copyright and license are retained in LICENSE. Modified application, security controls, installation and UI are distributed as XboardPlus.
