@@ -1,0 +1,21 @@
+# Host-network deployment template (useful when sharing host 127.0.0.1 MySQL without bridge firewall rules).
+services:
+  xboard:
+    image: ghcr.io/sakawat-hossain/xboardplus:latest
+    # build: .
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./.env:/www/.env
+      - ./.docker/.data:/www/.docker/.data
+      - ./storage/logs:/www/storage/logs
+      - ./storage/theme:/www/storage/theme
+      - ./plugins:/www/plugins
+      - redis-data:/data
+    environment:
+      - RESOURCE_PROFILE=balanced      # minimal | balanced | performance | auto
+      - ENABLE_HORIZON=true
+      - docker=true
+
+volumes:
+  redis-data:

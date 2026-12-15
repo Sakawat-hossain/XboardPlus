@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![PHP](https://img.shields.io/badge/PHP-8.2%2B%20(tested%208.3)-green.svg)
+![PHP](https://img.shields.io/badge/PHP-8.2.35%2B%20(tested%208.3)-green.svg)
 ![Laravel](https://img.shields.io/badge/Laravel-12-FF2D20.svg)
 ![Redis](https://img.shields.io/badge/Redis-Non--Blocking%20Sets-DC382D.svg)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
@@ -40,9 +40,18 @@
 
 ## 🚀 Quick Start
 
+### Deployment Guides
+
+PHP **8.2.35 or later** is required. Use the latest security patch for your PHP release series. Docker deployments must meet this requirement inside the container.
+
+- [Deploy with 1Panel](./docs/en/installation/1panel.md)
+- [Deploy with Docker Compose](./docs/en/installation/docker-compose.md)
+- [Deploy with aaPanel](./docs/en/installation/aapanel.md)
+- [Deploy with aaPanel + Docker](./docs/en/installation/aapanel-docker.md) (Recommended)
+
 ### Prerequisites
 
-- **Linux host (recommended for production):** PHP **8.2+** (`cli`, `sqlite3`/`mysql`, `mbstring`, `xml`, `curl`, `zip`, `bcmath`, `redis`, `gd`, `intl`, `pcntl`, `posix`)
+- **Linux host (recommended for production):** PHP **8.2.35+** (`cli`, `sqlite3`/`mysql`, `mbstring`, `xml`, `curl`, `zip`, `bcmath`, `redis`, `gd`, `intl`, `pcntl`, `posix`)
 - Composer, Redis server, and SQLite or MySQL/MariaDB
 
 ### Installation
@@ -98,6 +107,10 @@ composer audit --locked
 
 ## 📖 Documentation
 
+- [Deploy with 1Panel](./docs/en/installation/1panel.md)
+- [Deploy with Docker Compose](./docs/en/installation/docker-compose.md)
+- [Deploy with aaPanel](./docs/en/installation/aapanel.md)
+- [Deploy with aaPanel + Docker](./docs/en/installation/aapanel-docker.md) (Recommended)
 - [Code Verification Summary](./CODE_VERIFICATION.md)
 - [Device Limit Audit](./DEVICE_LIMIT_AUDIT.md)
 - [Device Limit Fix Verification](./DEVICE_LIMIT_FIX_VERIFICATION.md)
@@ -108,7 +121,7 @@ composer audit --locked
 
 ## 🛠️ Tech Stack
 
-- **Backend:** PHP 8.2+ (verified on 8.3.6), Laravel 12, Laravel Octane, Laravel Horizon
+- **Backend:** PHP 8.2.35+ (verified on 8.3.6), Laravel 12, Laravel Octane, Laravel Horizon
 - **Frontend:** React + Shadcn UI admin panel (`public/assets/admin`) & Vue 3 + NaiveUI user dashboard (`theme/Xboard`), matching `cedar2025/Xboard`
 - **Real-Time Control Plane:** Workerman WebSocket + Workerman Redis
 - **Data & Caching:** MySQL / SQLite + Redis (`node_users:{id}` non-blocking sets)

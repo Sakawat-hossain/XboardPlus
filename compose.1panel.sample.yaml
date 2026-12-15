@@ -1,0 +1,31 @@
+# Deployment template for 1Panel users.
+# Joins the external `1panel-network` so XboardPlus can reach 1Panel MySQL containers by hostname
+# while exposing port 7001 for 1Panel OpenResty reverse proxy.
+services:
+  xboard:
+    image: ghcr.io/sakawat-hossain/xboardplus:latest
+    # build: .
+    restart: unless-stopped
+    ports:
+      - "7001:7001"
+    networks:
+      - default
+      - 1panel-network
+    volumes:
+      - ./.env:/www/.env
+      - ./.docker/.data:/www/.docker/.data
+      - ./storage/logs:/www/storage/logs
+      - ./storage/theme:/www/storage/theme
+      - ./plugins:/www/plugins
+      - redis-data:/data
+    environment:
+      - RESOURCE_PROFILE=balanced      # minimal | balanced | performance | auto
+      - ENABLE_HORIZON=true
+      - docker=true
+
+networks:
+  1panel-network:
+    external: true
+
+volumes:
+  redis-data:
