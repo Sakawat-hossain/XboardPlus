@@ -165,7 +165,7 @@ class ProductionHardeningTest extends TestCase
         $plan = $this->createPlan();
         $payment = \App\Models\Payment::create([
             'uuid' => bin2hex(random_bytes(16)),
-            'payment' => 'Mgate',
+            'payment' => 'MGate',
             'name' => 'Mgate Test',
             'enable' => 1,
             'config' => [
@@ -204,17 +204,17 @@ class ProductionHardeningTest extends TestCase
         };
 
         $controller = new GuestPaymentController();
-        $res1 = $controller->notify('Mgate', $payment->uuid, Request::create('/cb', 'POST', $signPayload($order->trade_no, 'CB-1')));
+        $res1 = $controller->notify('MGate', $payment->uuid, Request::create('/cb', 'POST', $signPayload($order->trade_no, 'CB-1')));
         $this->assertSame('success', $res1);
         $this->assertSame(1334, (int) $user->fresh()->balance);
 
         // Duplicate callback is idempotent: no second balance credit.
-        $res2 = $controller->notify('Mgate', $payment->uuid, Request::create('/cb', 'POST', $signPayload($order->trade_no, 'CB-1')));
+        $res2 = $controller->notify('MGate', $payment->uuid, Request::create('/cb', 'POST', $signPayload($order->trade_no, 'CB-1')));
         $this->assertSame('success', $res2);
         $this->assertSame(1334, (int) $user->fresh()->balance);
 
         // Unknown order returns non-200 HTTP status rather than false "success".
-        $resUnknown = $controller->notify('Mgate', $payment->uuid, Request::create('/cb', 'POST', $signPayload('UNKNOWN_ORDER', 'CB-2')));
+        $resUnknown = $controller->notify('MGate', $payment->uuid, Request::create('/cb', 'POST', $signPayload('UNKNOWN_ORDER', 'CB-2')));
         $this->assertNotSame(200, $resUnknown->getStatusCode());
         $this->assertSame(422, $resUnknown->getStatusCode());
     }
@@ -593,7 +593,7 @@ class ProductionHardeningTest extends TestCase
         $this->assertSame([10 => ['1.1.1.1']], $devices);
 
         $group = ServerGroup::forceCreate(['name' => 'RelayGroup']);
-        $user = $this->createUser(['group_id' => $group->id, 'device_limit' => 3]);
+        $user = $this->createUser(['group_id' => $group->id, 'device_limit' => 3, 'expired_at' => time() + 86400]);
 
         $snatParent = Server::create([
             'name' => 'SNAT Parent',
