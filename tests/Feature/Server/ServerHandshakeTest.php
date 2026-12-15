@@ -149,11 +149,13 @@ class ServerHandshakeTest extends TestCase
                 'network' => 'tcp',
                 'tls_settings' => [],
                 'accept_proxy_protocol' => true,
+                'proxy_protocol_trusted_cidrs' => ['10.0.0.2/32'],
             ],
         ]);
 
         $cfg = ServerService::buildNodeConfig($server);
         $this->assertTrue($cfg['accept_proxy_protocol']);
+        $this->assertSame(['10.0.0.2/32'], $cfg['proxy_protocol_trusted_cidrs']);
     }
 
     public function test_v2_report_with_empty_alive_clears_stale_devices(): void

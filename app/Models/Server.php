@@ -221,6 +221,7 @@ class Server extends Model
             'server_name' => ['type' => 'string', 'default' => null],
             'allow_insecure' => ['type' => 'boolean', 'default' => false],
             'accept_proxy_protocol' => ['type' => 'boolean', 'default' => false],
+            'proxy_protocol_trusted_cidrs' => ['type' => 'array', 'default' => null],
             'tls_settings' => self::TLS_SETTINGS_CONFIGURATION,
             ...self::REALITY_CONFIGURATION,
             ...self::MULTIPLEX_CONFIGURATION,
@@ -232,6 +233,7 @@ class Server extends Model
             'rules' => ['type' => 'array', 'default' => null],
             'network_settings' => ['type' => 'array', 'default' => null],
             'accept_proxy_protocol' => ['type' => 'boolean', 'default' => false],
+            'proxy_protocol_trusted_cidrs' => ['type' => 'array', 'default' => null],
             'tls_settings' => self::TLS_SETTINGS_CONFIGURATION,
             ...self::MULTIPLEX_CONFIGURATION,
             ...self::UTLS_CONFIGURATION
@@ -252,6 +254,7 @@ class Server extends Model
             'network' => ['type' => 'string', 'default' => null],
             'network_settings' => ['type' => 'array', 'default' => null],
             'accept_proxy_protocol' => ['type' => 'boolean', 'default' => false],
+            'proxy_protocol_trusted_cidrs' => ['type' => 'array', 'default' => null],
             ...self::REALITY_CONFIGURATION,
             ...self::MULTIPLEX_CONFIGURATION,
             ...self::UTLS_CONFIGURATION
@@ -263,6 +266,7 @@ class Server extends Model
             'plugin' => ['type' => 'string', 'default' => null],
             'plugin_opts' => ['type' => 'string', 'default' => null],
             'accept_proxy_protocol' => ['type' => 'boolean', 'default' => false],
+            'proxy_protocol_trusted_cidrs' => ['type' => 'array', 'default' => null],
         ],
         self::TYPE_HYSTERIA => [
             'version' => ['type' => 'integer', 'default' => 2],
@@ -308,11 +312,13 @@ class Server extends Model
             ],
             'tls' => self::TLS_CONFIGURATION,
             'accept_proxy_protocol' => ['type' => 'boolean', 'default' => false],
+            'proxy_protocol_trusted_cidrs' => ['type' => 'array', 'default' => null],
         ],
         self::TYPE_SOCKS => [
             'tls' => ['type' => 'integer', 'default' => 0],
             'tls_settings' => self::TLS_SETTINGS_CONFIGURATION,
             'accept_proxy_protocol' => ['type' => 'boolean', 'default' => false],
+            'proxy_protocol_trusted_cidrs' => ['type' => 'array', 'default' => null],
         ],
         self::TYPE_NAIVE => [
             'tls' => ['type' => 'integer', 'default' => 0],
@@ -322,6 +328,7 @@ class Server extends Model
             'tls' => ['type' => 'integer', 'default' => 0],
             'tls_settings' => self::TLS_SETTINGS_CONFIGURATION,
             'accept_proxy_protocol' => ['type' => 'boolean', 'default' => false],
+            'proxy_protocol_trusted_cidrs' => ['type' => 'array', 'default' => null],
         ],
         self::TYPE_MIERU => [
             'transport' => ['type' => 'string', 'default' => 'TCP'],

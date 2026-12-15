@@ -50,6 +50,8 @@ class ServerSave extends FormRequest
             'plugin' => 'nullable|string',
             'plugin_opts' => 'nullable|string',
             'accept_proxy_protocol' => 'nullable|boolean',
+            'proxy_protocol_trusted_cidrs' => 'nullable|array',
+            'proxy_protocol_trusted_cidrs.*' => 'string|max:64',
         ],
         'vmess' => [
             'tls' => 'required|integer',
@@ -57,6 +59,8 @@ class ServerSave extends FormRequest
             'network_settings' => 'nullable|array',
             'rules' => 'nullable|array',
             'accept_proxy_protocol' => 'nullable|boolean',
+            'proxy_protocol_trusted_cidrs' => 'nullable|array',
+            'proxy_protocol_trusted_cidrs.*' => 'string|max:64',
         ],
         'trojan' => [
             'tls' => 'nullable|integer',
@@ -65,6 +69,8 @@ class ServerSave extends FormRequest
             'server_name' => 'nullable|string',
             'allow_insecure' => 'nullable|boolean',
             'accept_proxy_protocol' => 'nullable|boolean',
+            'proxy_protocol_trusted_cidrs' => 'nullable|array',
+            'proxy_protocol_trusted_cidrs.*' => 'string|max:64',
         ],
         'hysteria' => [
             'version' => 'required|integer',
@@ -86,10 +92,14 @@ class ServerSave extends FormRequest
             'encryption.encryption' => 'nullable|string',
             'encryption.decryption' => 'nullable|string',
             'accept_proxy_protocol' => 'nullable|boolean',
+            'proxy_protocol_trusted_cidrs' => 'nullable|array',
+            'proxy_protocol_trusted_cidrs.*' => 'string|max:64',
         ],
         'socks' => [
             'tls' => 'nullable|integer',
             'accept_proxy_protocol' => 'nullable|boolean',
+            'proxy_protocol_trusted_cidrs' => 'nullable|array',
+            'proxy_protocol_trusted_cidrs.*' => 'string|max:64',
         ],
         'naive' => [
             'tls' => 'required|integer',
@@ -97,6 +107,8 @@ class ServerSave extends FormRequest
         'http' => [
             'tls' => 'required|integer',
             'accept_proxy_protocol' => 'nullable|boolean',
+            'proxy_protocol_trusted_cidrs' => 'nullable|array',
+            'proxy_protocol_trusted_cidrs.*' => 'string|max:64',
         ],
         'tuic' => [
             'version' => 'nullable|integer',
@@ -113,6 +125,8 @@ class ServerSave extends FormRequest
             'alpn' => 'nullable|string',
             'padding_scheme' => 'nullable|array',
             'accept_proxy_protocol' => 'nullable|boolean',
+            'proxy_protocol_trusted_cidrs' => 'nullable|array',
+            'proxy_protocol_trusted_cidrs.*' => 'string|max:64',
         ],
     ];
 

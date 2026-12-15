@@ -274,6 +274,7 @@ class ServerService
             'network' => data_get($protocolSettings, 'network'),
             'networkSettings' => data_get($protocolSettings, 'network_settings') ?: null,
             'accept_proxy_protocol' => (bool) data_get($protocolSettings, 'accept_proxy_protocol', false),
+            'proxy_protocol_trusted_cidrs' => array_values(array_filter((array) data_get($protocolSettings, 'proxy_protocol_trusted_cidrs', []), 'is_string')),
         ];
 
         $response = match ($nodeType) {
