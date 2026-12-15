@@ -155,4 +155,10 @@ This project is intended strictly for authorized network management, learning, a
 
 ## 📈 Star History
 
-[![Stargazers over time](https://starchart.cc/Sakawat-hossain/XboardPlus.svg)](https://starchart.cc/Sakawat-hossain/XboardPlus)
+<a href="https://www.star-history.com/#Sakawat-hossain/XboardPlus&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/image?repos=Sakawat-hossain/XboardPlus&type=date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/image?repos=Sakawat-hossain/XboardPlus&type=date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/image?repos=Sakawat-hossain/XboardPlus&type=date" />
+ </picture>
+</a>
