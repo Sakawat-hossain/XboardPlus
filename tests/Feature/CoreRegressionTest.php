@@ -76,8 +76,16 @@ class CoreRegressionTest extends TestCase
 
     public function test_portals_render_and_admin_api_rejects_guests(): void
     {
-        $this->get('/')->assertOk();
-        $this->get('/admin')->assertOk();
+        $userPortal = $this->get('/');
+        $userPortal->assertOk()
+            ->assertSee('/theme/Xboard/assets/umi.js', false)
+            ->assertSee('<div id="app"></div>', false);
+
+        $adminPortal = $this->get('/admin');
+        $adminPortal->assertOk()
+            ->assertSee('<div id="root"></div>', false)
+            ->assertSee('/assets/admin/', false);
+
         $this->getJson('/api/v2/admin/user/fetch')->assertForbidden();
     }
 }

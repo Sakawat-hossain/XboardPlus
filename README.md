@@ -109,6 +109,7 @@ composer audit --locked
 ## 🛠️ Tech Stack
 
 - **Backend:** PHP 8.2+ (verified on 8.3.6), Laravel 12, Laravel Octane, Laravel Horizon
+- **Frontend:** React + Shadcn UI admin panel (`public/assets/admin`) & Vue 3 + NaiveUI user dashboard (`theme/Xboard`), matching `cedar2025/Xboard`
 - **Real-Time Control Plane:** Workerman WebSocket + Workerman Redis
 - **Data & Caching:** MySQL / SQLite + Redis (`node_users:{id}` non-blocking sets)
 - **Quality & Testing:** PHPUnit 11 + Larastan
@@ -121,7 +122,7 @@ composer audit --locked
 2. **PROXY Protocol v2 Security:** Only enable `accept_proxy_protocol` on nodes behind trusted forwarding relays and configure `proxy_protocol_trusted_cidrs` alongside host firewall rules so external peers cannot spoof client IPs. Note that L4 PROXY Protocol v2 applies to TCP-based protocols; UDP/QUIC protocols (`Hysteria2`, `TUIC`) require running `xboardnodeplus` directly at the customer-facing edge for real-IP device counting.
 3. **Checkout & Payment Compatibility:** Apply checkout-attempt and installation-lock migrations before starting queue workers. Timed-out gateway attempts are not auto-retried; reconcile callbacks explicitly. CoinPayments verifies signed raw POST bodies; MGate requires configured status/currency/minor-unit `total_amount` settings with TLS verification enabled.
 4. **Installer URL Override:** Set `XBOARD_NODE_INSTALLER_URL` in `.env` (via [config/xboardplus.php](./config/xboardplus.php)) to point machine install commands at your own signed/hosted installer script.
-5. **Current UI Scope:** The new interface covers login, overview, resource listings, search, password updates, and JSON resource editing; full guided checkout/ticket/settings workflows still require completion and end-to-end UI QA before production launch.
+5. **Frontend Architecture & Separate Relay Panel:** `XboardPlus` ships the full `cedar2025/Xboard`-compatible React + Shadcn UI admin panel (`public/assets/admin`) and Vue 3 + NaiveUI user dashboard (`theme/Xboard`). L4 relay orchestration remains a completely separate panel in [xboardrelayplus](https://github.com/Sakawat-hossain/xboardrelayplus).
 
 ---
 

@@ -105,7 +105,7 @@ class ThemeController extends Controller
     {
         $data = [
             'themes' => $this->themeService->getList(),
-            'active' => admin_setting('frontend_theme', 'XboardPlus')
+            'active' => admin_setting('frontend_theme', 'Xboard')
         ];
         return $this->success($data);
     }

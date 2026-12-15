@@ -22,7 +22,7 @@ class ThemeService
     private const USER_THEME_DIR = '/storage/theme/';
     private const CONFIG_FILE = 'config.json';
     private const SETTING_PREFIX = 'theme_';
-    private const SYSTEM_THEMES = ['XboardPlus', 'v2board'];
+    private const SYSTEM_THEMES = ['Xboard', 'XboardPlus', 'v2board'];
 
     public function __construct()
     {

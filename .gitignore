@@ -4,6 +4,8 @@
 /public/hot
 /public/storage
 /public/env.example.js
+/public/theme/*
+!/public/theme/.gitignore
 *.user.ini
 /storage/*.key
 /vendor
