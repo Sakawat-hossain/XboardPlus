@@ -2,7 +2,7 @@
 namespace Tests\Feature;
 
 use App\Jobs\NodeUserSyncJob;
-use App\Models\{User, Plan, TrafficResetLog};
+use App\Models\{User, Plan, TrafficResetLog, ServerMachine};
 use App\Services\TrafficResetService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\{Bus, DB, Schema};
@@ -87,5 +87,33 @@ class CoreRegressionTest extends TestCase
             ->assertSee('/assets/admin/', false);
 
         $this->getJson('/api/v2/admin/user/fetch')->assertForbidden();
+    }
+
+    public function test_machine_install_command_uses_xboardnodeplus_installer_url(): void
+    {
+        $admin = $this->user([
+            'email' => 'machine-admin@example.test',
+            'is_admin' => 1,
+        ]);
+        $machine = ServerMachine::create([
+            'name' => 'node-test-01',
+            'token' => ServerMachine::generateToken(),
+            'is_active' => true,
+        ]);
+
+        $response = $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/v2/admin/server/machine/installCommand?id=' . $machine->id);
+
+        $response->assertOk();
+        $command = (string) $response->json('data.command');
+        $this->assertStringContainsString('https://raw.githubusercontent.com/Sakawat-hossain/xboardnodeplus/main/install.sh', $command);
+        $this->assertStringContainsString('--mode machine', $command);
+        $this->assertStringContainsString('--machine-id ' . $machine->id, $command);
+
+        config(['xboardplus.node_installer_url' => 'https://example.test/custom.sh']);
+        $overrideResponse = $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/v2/admin/server/machine/installCommand?id=' . $machine->id);
+        $overrideResponse->assertOk();
+        $this->assertStringContainsString('https://example.test/custom.sh', (string) $overrideResponse->json('data.command'));
     }
 }

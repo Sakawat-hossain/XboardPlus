@@ -202,7 +202,7 @@ class MachineController extends Controller
     private function buildInstallCommand(Request $request, ServerMachine $machine): string
     {
         $panelUrl = rtrim((string) (admin_setting('app_url') ?: $request->getSchemeAndHttpHost()), '/');
-        $installerUrl = (string) config('xboardplus.node_installer_url', 'https://raw.githubusercontent.com/cedar2025/xboard-node/dev/install.sh');
+        $installerUrl = (string) config('xboardplus.node_installer_url', 'https://raw.githubusercontent.com/Sakawat-hossain/xboardnodeplus/main/install.sh');
 
         return sprintf(
             'curl -fsSL %s | sudo bash -s -- --mode machine --panel %s --token %s --machine-id %d',
