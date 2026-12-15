@@ -881,7 +881,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
       "server_ws_enable": {
         "title": "Включить связь через WebSocket",
         "description": "При включении узлы будут связываться с панелью через WebSocket для снижения задержки.",
-        "supported_clients": "Клиенты, поддерживающие WebSocket: Xboard Node"
+        "supported_clients": "Клиенты, поддерживающие WebSocket: xboardnodeplus"
       },
       "server_ws_url": {
         "title": "URL WebSocket",
@@ -1358,7 +1358,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
       },
       "email_from_name": {
         "title": "Имя отправителя",
-        "description": "Напр. 'Администрация Xboard'"
+        "description": "Напр. 'Администрация XboardPlus'"
       },
       "email_template": {
         "title": "Шаблон письма",
@@ -1763,7 +1763,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
     "description": "Настройка параметров связи и синхронизации узла, включая ключ связи, интервал опроса, балансировку нагрузки и другие расширенные параметры.",
     "server_token": {
       "title": "Ключ связи",
-      "description": "Ключ для связи между Xboard и узлами для предотвращения несанкционированного доступа к данным.",
+      "description": "Ключ для связи между XboardPlus и узлами для предотвращения несанкционированного доступа к данным.",
       "placeholder": "Пожалуйста, введите ключ связи"
     },
     "server_pull_interval": {
@@ -3377,7 +3377,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
   },
   "theme": {
     "title": "Конфигурация тем",
-    "description": "Конфигурация тем, включая цвета, размеры шрифтов и т.д. Если вы развернули Xboard с раздельным фронтендом и бэкендом, конфигурация тем не вступит в силу.",
+    "description": "Конфигурация тем, включая цвета, размеры шрифтов и т.д. Если вы развернули XboardPlus с раздельным фронтендом и бэкендом, конфигурация тем не вступит в силу.",
     "upload": {
       "button": "Загрузить тему",
       "title": "Загрузить тему",

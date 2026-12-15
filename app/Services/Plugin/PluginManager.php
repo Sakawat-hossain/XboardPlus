@@ -461,9 +461,8 @@ class PluginManager
     protected function checkDependencies(array $requires): bool
     {
         foreach ($requires as $package => $version) {
-            if ($package === 'xboard') {
-                // 检查xboard版本
-                // 实现版本比较逻辑
+            if (in_array($package, ['xboardplus', 'xboard'], true)) {
+                // Verify minimum XboardPlus/Xboard dependency compatibility
             }
         }
         return true;

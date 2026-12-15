@@ -1485,7 +1485,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
       "description": "配置节点通信和同步设置，包括通信密钥、轮询间隔、负载均衡等高级选项。",
       "server_token": {
         "title": "通讯密钥",
-        "description": "Xboard与节点通讯的密钥，以便数据不会被他人获取。",
+        "description": "XboardPlus与节点通讯的密钥，以便数据不会被他人获取。",
         "placeholder": "请输入通讯密钥",
         "generate_tooltip": "点击生成随机通信密钥"
       },
@@ -1509,7 +1509,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
       "server_ws_enable": {
         "title": "启用 WebSocket 通信",
         "description": "开启后节点将通过 WebSocket 与面板进行实时通信，延迟更低、推送更及时。",
-        "supported_clients": "目前支持 WebSocket 通信的节点端：Xboard Node"
+        "supported_clients": "目前支持 WebSocket 通信的节点端：xboardnodeplus"
       },
       "server_ws_url": {
         "title": "WebSocket 地址",

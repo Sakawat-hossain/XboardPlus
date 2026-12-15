@@ -78,7 +78,7 @@ class CoreRegressionTest extends TestCase
     {
         $userPortal = $this->get('/');
         $userPortal->assertOk()
-            ->assertSee('/theme/Xboard/assets/umi.js', false)
+            ->assertSee('/theme/XboardPlus/assets/umi.js', false)
             ->assertSee('<div id="app"></div>', false);
 
         $adminPortal = $this->get('/admin');

@@ -45,13 +45,13 @@ docker compose run -it --rm \
   -e ENABLE_SQLITE=true \
   -e ENABLE_REDIS=true \
   -e ADMIN_ACCOUNT=admin@example.com \
-  xboard php artisan xboard:install
+  xboardplus php artisan xboardplus:install
 ```
 
 - **Custom interactive installation (MySQL / PostgreSQL / external Redis):**
 
 ```bash
-docker compose run -it --rm xboard php artisan xboard:install
+docker compose run -it --rm xboardplus php artisan xboardplus:install
 ```
 
 > Save the generated admin password and URL displayed at the end of installation.
@@ -95,4 +95,4 @@ git pull origin main
 docker compose up -d --build
 ```
 
-The container automatically runs `php artisan xboard:update` on boot once installed. To roll back, pin a specific SHA/tag image version in `compose.yaml` and run `docker compose up -d`.
+The container automatically runs `php artisan xboardplus:update` on boot once installed. To roll back, pin a specific SHA/tag image version in `compose.yaml` and run `docker compose up -d`.

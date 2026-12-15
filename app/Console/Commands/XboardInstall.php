@@ -24,14 +24,16 @@ class XboardInstall extends Command
      *
      * @var string
      */
-    protected $signature = 'xboard:install';
+    protected $signature = 'xboardplus:install';
+
+    protected $aliases = ['xboard:install'];
 
     /**
      * The console command description.
      *
      * @var string
      */
-    protected $description = 'xboard 初始化安装';
+    protected $description = 'XboardPlus 初始化安装';
 
     /**
      * Create a new command instance.
@@ -55,11 +57,11 @@ class XboardInstall extends Command
             $enableSqlite = getenv('ENABLE_SQLITE', false);
             $enableRedis = getenv('ENABLE_REDIS', false);
             $adminAccount = getenv('ADMIN_ACCOUNT', false);
-            $this->info("__    __ ____                      _  ");
-            $this->info("\ \  / /| __ )  ___   __ _ _ __ __| | ");
-            $this->info(" \ \/ / | __ \ / _ \ / _` | '__/ _` | ");
-            $this->info(" / /\ \ | |_) | (_) | (_| | | | (_| | ");
-            $this->info("/_/  \_\|____/ \___/ \__,_|_|  \__,_| ");
+            $this->info(" __    __ ____                      _ ____  _           ");
+            $this->info(" \ \  / /| __ )  ___   __ _ _ __ __| |  _ \| |_   _ ___ ");
+            $this->info("  \ \/ / | __ \ / _ \ / _` | '__/ _` | |_) | | | | / __|");
+            $this->info("  / /\ \ | |_) | (_) | (_| | | | (_| |  __/| | |_| \__ \\");
+            $this->info(" /_/  \_\|____/ \___/ \__,_|_|  \__,_|_|   |_|\__,_|___/");
             if (
                 (File::exists(base_path() . '/.env') && $this->getEnvValue('INSTALLED'))
                 || (getenv('INSTALLED', false) && $isDocker)
@@ -301,7 +303,7 @@ class XboardInstall extends Command
                 'DB_CONNECTION' => 'mysql',
                 'DB_HOST' => text(label: "请输入MySQL数据库地址", default: '127.0.0.1', required: true),
                 'DB_PORT' => text(label: '请输入MySQL数据库端口', default: '3306', required: true),
-                'DB_DATABASE' => text(label: '请输入MySQL数据库名', default: 'xboard', required: true),
+                'DB_DATABASE' => text(label: '请输入MySQL数据库名', default: 'xboardplus', required: true),
                 'DB_USERNAME' => text(label: '请输入MySQL数据库用户名', default: 'root', required: true),
                 'DB_PASSWORD' => text(label: '请输入MySQL数据库密码', required: false),
             ];
@@ -347,7 +349,7 @@ class XboardInstall extends Command
                 'DB_CONNECTION' => 'pgsql',
                 'DB_HOST' => text(label: "请输入PostgreSQL数据库地址", default: '127.0.0.1', required: true),
                 'DB_PORT' => text(label: '请输入PostgreSQL数据库端口', default: '5432', required: true),
-                'DB_DATABASE' => text(label: '请输入PostgreSQL数据库名', default: 'xboard', required: true),
+                'DB_DATABASE' => text(label: '请输入PostgreSQL数据库名', default: 'xboardplus', required: true),
                 'DB_USERNAME' => text(label: '请输入PostgreSQL数据库用户名', default: 'postgres', required: true),
                 'DB_PASSWORD' => text(label: '请输入PostgreSQL数据库密码', required: false),
             ];

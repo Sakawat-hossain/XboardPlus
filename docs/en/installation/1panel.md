@@ -72,7 +72,7 @@ cp compose.1panel.sample.yaml compose.yaml
 5. Initialize installation:
 
 ```bash
-docker compose run -it --rm xboard php artisan xboard:install
+docker compose run -it --rm xboardplus php artisan xboardplus:install
 ```
 
 Important configuration notes during interactive setup:
@@ -101,4 +101,4 @@ git pull origin main
 docker compose up -d --build
 ```
 
-When `.env` marks `INSTALLED=true`, the container entrypoint automatically runs `php artisan xboard:update` (database migrations, core plugin checks, version cache, theme refresh, Horizon terminate) on boot.
+When `.env` marks `INSTALLED=true`, the container entrypoint automatically runs `php artisan xboardplus:update` (database migrations, core plugin checks, version cache, theme refresh, Horizon terminate) on boot.

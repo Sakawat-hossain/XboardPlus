@@ -73,7 +73,7 @@ cp compose.sample.yaml compose.yaml
 3. Initialize database and admin credentials:
 
 ```bash
-docker compose run -it --rm xboard php artisan xboard:install
+docker compose run -it --rm xboardplus php artisan xboardplus:install
 ```
 
 > Save the admin URL, email, and generated password printed after setup.
@@ -123,7 +123,7 @@ git pull origin main
 docker compose up -d --build
 ```
 
-Once `.env` has `INSTALLED=true`, container startup automatically runs `php artisan xboard:update` (migrations, core plugin install checks, version cache, theme refresh, Horizon terminate).
+Once `.env` has `INSTALLED=true`, container startup automatically runs `php artisan xboardplus:update` (migrations, core plugin install checks, version cache, theme refresh, Horizon terminate).
 
 ### Logs & Status
 
@@ -136,4 +136,4 @@ docker compose ps
 
 - **MySQL connection refused when using `compose.sample.yaml`**: Either use `compose.host.sample.yaml` (shares host `127.0.0.1`), or bind MySQL to `docker0` / allow the Docker bridge subnet in `my.cnf` and MySQL user grants.
 - **Port 7001 already in use**: Change the host mapping in `compose.yaml` (e.g., `"127.0.0.1:7005:7001"`) and update `proxy_pass` accordingly.
-- **Confirm PHP version inside container**: `docker compose exec xboard php -v`.
+- **Confirm PHP version inside container**: `docker compose exec xboardplus php -v`.

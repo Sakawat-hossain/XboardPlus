@@ -25,7 +25,7 @@ fi
 mkdir -p .docker/.data storage/logs storage/theme plugins
 $COMPOSER_BIN install --no-interaction --prefer-dist --no-dev --optimize-autoloader
 php artisan storage:link || true
-php artisan xboard:install
+php artisan xboardplus:install
 
 if id -u www >/dev/null 2>&1 && { [ -f "/etc/init.d/bt" ] || [ -f "/.dockerenv" ]; }; then
     chown -R www:www "$(pwd)"

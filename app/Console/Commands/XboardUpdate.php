@@ -15,14 +15,16 @@ class XboardUpdate extends Command
      *
      * @var string
      */
-    protected $signature = 'xboard:update';
+    protected $signature = 'xboardplus:update';
+
+    protected $aliases = ['xboard:update'];
 
     /**
      * The console command description.
      *
      * @var string
      */
-    protected $description = 'xboard 更新';
+    protected $description = 'XboardPlus 更新';
 
     /**
      * Create a new command instance.

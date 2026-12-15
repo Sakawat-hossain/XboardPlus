@@ -1,6 +1,6 @@
 # Host-network deployment template (useful when sharing host 127.0.0.1 MySQL without bridge firewall rules).
 services:
-  xboard:
+  xboardplus:
     image: ghcr.io/sakawat-hossain/xboardplus:latest
     # build: .
     restart: unless-stopped

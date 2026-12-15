@@ -14,14 +14,16 @@ class XboardStatistics extends Command
      *
      * @var string
      */
-    protected $signature = 'xboard:statistics';
+    protected $signature = 'xboardplus:statistics';
+
+    protected $aliases = ['xboard:statistics'];
 
     /**
      * The console command description.
      *
      * @var string
      */
-    protected $description = '统计任务';
+    protected $description = 'XboardPlus 统计任务';
 
     /**
      * Create a new command instance.

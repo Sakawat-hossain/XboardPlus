@@ -2,7 +2,7 @@
 # Joins the external `1panel-network` so XboardPlus can reach 1Panel MySQL containers by hostname
 # while exposing port 7001 for 1Panel OpenResty reverse proxy.
 services:
-  xboard:
+  xboardplus:
     image: ghcr.io/sakawat-hossain/xboardplus:latest
     # build: .
     restart: unless-stopped

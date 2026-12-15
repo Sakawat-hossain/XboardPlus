@@ -41,7 +41,7 @@ else
 fi
 
 $COMPOSER_BIN install --no-interaction --prefer-dist --no-dev --optimize-autoloader
-php artisan xboard:update
+php artisan xboardplus:update
 php artisan config:clear
 php artisan view:clear
 php artisan config:cache

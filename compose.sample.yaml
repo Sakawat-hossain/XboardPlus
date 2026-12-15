@@ -2,7 +2,7 @@
 # Suitable for: bare Docker Compose, aaPanel + Docker, and external Nginx/Caddy reverse proxies.
 # Uncomment `build: .` to build locally from source instead of pulling GHCR.
 services:
-  xboard:
+  xboardplus:
     image: ghcr.io/sakawat-hossain/xboardplus:latest
     # build: .
     restart: unless-stopped

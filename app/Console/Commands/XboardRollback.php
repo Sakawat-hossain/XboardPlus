@@ -12,14 +12,16 @@ class XboardRollback extends Command
      *
      * @var string
      */
-    protected $signature = 'xboard:rollback';
+    protected $signature = 'xboardplus:rollback';
+
+    protected $aliases = ['xboard:rollback'];
 
     /**
      * The console command description.
      *
      * @var string
      */
-    protected $description = 'xboard 回滚';
+    protected $description = 'XboardPlus 回滚';
 
     /**
      * Create a new command instance.

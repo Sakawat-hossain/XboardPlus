@@ -939,7 +939,7 @@ window.XBOARD_TRANSLATIONS['en-US'] = {
       "server_ws_enable": {
         "title": "Enable WebSocket Communication",
         "description": "When enabled, nodes will communicate with the panel via WebSocket for lower latency and more timely pushes.",
-        "supported_clients": "Node clients that currently support WebSocket communication: Xboard Node"
+        "supported_clients": "Node clients that currently support WebSocket communication: xboardnodeplus"
       },
       "server_ws_url": {
         "title": "WebSocket URL",
@@ -1821,7 +1821,7 @@ window.XBOARD_TRANSLATIONS['en-US'] = {
     "description": "Configure node communication and synchronization settings, including communication key, polling interval, load balancing and other advanced options.",
     "server_token": {
       "title": "Communication Key",
-      "description": "The key for communication between Xboard and nodes to prevent unauthorized data access.",
+      "description": "The key for communication between XboardPlus and nodes to prevent unauthorized data access.",
       "placeholder": "Please enter communication key"
     },
     "server_pull_interval": {

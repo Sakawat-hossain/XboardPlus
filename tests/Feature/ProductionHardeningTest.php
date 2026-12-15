@@ -708,4 +708,20 @@ class ProductionHardeningTest extends TestCase
         $this->assertFalse(Cache::has(NodeWatch::HORIZON_MISSING_KEY));
         Http::assertSent(fn ($r) => str_contains((string) ($r['text'] ?? ''), 'Active Box Down'));
     }
+
+    public function test_xboardplus_branding_commands_and_theme_fallback(): void
+    {
+        $commands = \Illuminate\Support\Facades\Artisan::all();
+        foreach (['xboardplus:install', 'xboardplus:update', 'xboardplus:rollback', 'xboardplus:statistics', 'xboard:install', 'xboard:update', 'xboard:rollback', 'xboard:statistics'] as $name) {
+            $this->assertArrayHasKey($name, $commands, "Missing artisan command or alias: {$name}");
+        }
+
+        // Legacy theme setting 'Xboard' automatically falls back and updates to 'XboardPlus'.
+        admin_setting(['frontend_theme' => 'Xboard', 'current_theme' => 'Xboard']);
+        $this->get('/')
+            ->assertOk()
+            ->assertSee('/theme/XboardPlus/assets/umi.js', false);
+        app(\App\Support\Setting::class)->reload();
+        $this->assertSame('XboardPlus', admin_setting('frontend_theme'));
+    }
 }

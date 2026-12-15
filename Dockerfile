@@ -45,7 +45,7 @@ WORKDIR /www
 COPY . /www/
 COPY .docker/supervisor/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 COPY .docker/caddy/Caddyfile /etc/caddy/Caddyfile
-COPY .docker/php/zz-xboard.ini /usr/local/etc/php/conf.d/zz-xboard.ini
+COPY .docker/php/zz-xboardplus.ini /usr/local/etc/php/conf.d/zz-xboardplus.ini
 COPY .docker/entrypoint.sh /entrypoint.sh
 
 RUN git config --global --add safe.directory /www \

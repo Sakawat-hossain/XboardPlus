@@ -110,22 +110,22 @@ redis_reachable() {
     esac
 }
 
-if [ ! -s /www/.env ] || ! grep -qE '^INSTALLED=(1|true)$' /www/.env || echo " $* " | grep -q ' xboard:install '; then
-    echo "[entrypoint] Skipping xboard:update (not yet installed or running xboard:install)."
+if [ ! -s /www/.env ] || ! grep -qE '^INSTALLED=(1|true)$' /www/.env || echo " $* " | grep -qE ' (xboardplus|xboard):install '; then
+    echo "[entrypoint] Skipping xboardplus:update (not yet installed or running install)."
 else
     if redis_reachable; then
-        echo "[entrypoint] Running xboard:update (redis reachable)..."
-        php /www/artisan xboard:update --no-interaction || \
-            echo "[entrypoint] WARNING: xboard:update failed; continuing boot." >&2
+        echo "[entrypoint] Running xboardplus:update (redis reachable)..."
+        php /www/artisan xboardplus:update --no-interaction || \
+            echo "[entrypoint] WARNING: xboardplus:update failed; continuing boot." >&2
     else
-        echo "[entrypoint] Running xboard:update (array/sync fallback)..."
+        echo "[entrypoint] Running xboardplus:update (array/sync fallback)..."
         CACHE_DRIVER=array QUEUE_CONNECTION=sync SESSION_DRIVER=array \
-            php /www/artisan xboard:update --no-interaction || \
-            echo "[entrypoint] WARNING: xboard:update failed; continuing boot." >&2
+            php /www/artisan xboardplus:update --no-interaction || \
+            echo "[entrypoint] WARNING: xboardplus:update failed; continuing boot." >&2
     fi
 fi
 
-rm -f /www/storage/logs/octane-server-state.json /www/storage/logs/xboard-ws-server.pid 2>/dev/null || true
+rm -f /www/storage/logs/octane-server-state.json /www/storage/logs/xboardplus-ws-server.pid /www/storage/logs/xboard-ws-server.pid 2>/dev/null || true
 mkdir -p /www/storage/logs/supervisor /www/.docker/.data /data
 chown -R www:www /www/.docker/.data /www/storage /www/plugins 2>/dev/null || true
 chown redis:redis /data 2>/dev/null || true

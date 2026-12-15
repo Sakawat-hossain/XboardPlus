@@ -99,7 +99,7 @@ class LinuxRuntimeTest extends \Illuminate\Foundation\Testing\TestCase
         $user=User::withoutEvents(fn()=>User::create(['email'=>'checkout-race@example.test','password'=>bcrypt('test-password'),'uuid'=>(string)\Illuminate\Support\Str::uuid(),'token'=>bin2hex(random_bytes(16))]));
         $order=\App\Models\Order::create(['user_id'=>$user->id,'plan_id'=>1,'type'=>1,'period'=>'monthly','trade_no'=>bin2hex(random_bytes(16)),'total_amount'=>1000,'status'=>0]);
         $payment=\App\Models\Payment::create(['uuid'=>bin2hex(random_bytes(16)),'payment'=>'Test','name'=>'Test','enable'=>1,'config'=>[]]);
-        $marker=tempnam(sys_get_temp_dir(),'xboard-checkout-');
+        $marker=tempnam(sys_get_temp_dir(),'xboardplus-checkout-');
         try {
             $code='$app->bind(App\\Services\\PaymentService::class,fn()=>new class extends App\\Services\\PaymentService {'
                 .'public function __construct(){} public function pay($order){file_put_contents('.var_export($marker,true).',"gateway\\n",FILE_APPEND|LOCK_EX);usleep(500000);return ["type"=>1,"data"=>"test-session"];}}); '

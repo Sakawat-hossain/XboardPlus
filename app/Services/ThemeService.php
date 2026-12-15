@@ -22,7 +22,7 @@ class ThemeService
     private const USER_THEME_DIR = '/storage/theme/';
     private const CONFIG_FILE = 'config.json';
     private const SETTING_PREFIX = 'theme_';
-    private const SYSTEM_THEMES = ['Xboard', 'XboardPlus', 'v2board'];
+    private const SYSTEM_THEMES = ['XboardPlus', 'Xboard', 'v2board'];
 
     public function __construct()
     {
@@ -381,6 +381,13 @@ class ThemeService
             $currentTheme = admin_setting('current_theme');
             if (!$currentTheme) {
                 return false;
+            }
+            if ($currentTheme === 'Xboard' && !$this->exists('Xboard') && $this->exists('XboardPlus')) {
+                $currentTheme = 'XboardPlus';
+                admin_setting([
+                    'current_theme' => $currentTheme,
+                    'frontend_theme' => $currentTheme,
+                ]);
             }
 
             $this->cleanupThemeFiles($currentTheme);

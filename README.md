@@ -22,7 +22,7 @@
 - 🚀 **High-Concurrency Control Plane:** Built on Laravel 12 with Laravel Octane, Laravel Horizon queue workers, and a Workerman WebSocket node gateway (`NodeWebSocketServer`).
 - 🛡️ **Authoritative Real-IP Device Limits:** Emits `accept_proxy_protocol` and `proxy_protocol_trusted_cidrs` across TCP-capable protocols (`vmess`, `vless`, `trojan`, `shadowsocks`, `socks`, `http`, `anytls`) so nodes enforce `device_limit` on real client IPs even behind trusted relays.
 - ⚡ **Non-Blocking Redis Device Tracking:** Tracks per-node active users with Redis sets (`node_users:{nodeId}` — zero `KEYS *` scans), enforces atomic DB write throttling (`Cache::add`), and clears stale devices when nodes report disconnected/empty `alive` state.
-- 🔐 **Timing-Safe & Case-Sensitive Auth:** Uses `hash_equals` binary token verification across `Server`, `ServerV2`, `MachineController`, `NodeWorker`, and `RelayController` (with configurable `XBOARD_NODE_INSTALLER_URL` and shell-escaped install commands).
+- 🔐 **Timing-Safe & Case-Sensitive Auth:** Uses `hash_equals` binary token verification across `Server`, `ServerV2`, `MachineController`, `NodeWorker`, and `RelayController` (with configurable `XBOARDPLUS_NODE_INSTALLER_URL` and shell-escaped install commands).
 - 💳 **Hardened Checkout & Fulfillment:** Idempotent checkout reservations per order, concurrent conflict rejection, and strict integer `total_amount` minor-unit callback contracts across bundled payment gateways (`Stripe`, `AlipayF2f`, `Epay`, `Btcpay`, `Coinbase`, `CoinPayments`, `Mgate`, `Telegram`).
 - 🌐 **Full Ecosystem Integration:** Designed to orchestrate [xboardnodeplus](https://github.com/Sakawat-hossain/xboardnodeplus) (`sing-box` + `xray-core`) and [xboardrelayplus](https://github.com/Sakawat-hossain/xboardrelayplus) forwarding nodes cleanly.
 
@@ -122,7 +122,7 @@ composer audit --locked
 ## 🛠️ Tech Stack
 
 - **Backend:** PHP 8.2.35+ (verified on 8.3.6), Laravel 12, Laravel Octane, Laravel Horizon
-- **Frontend:** React + Shadcn UI admin panel (`public/assets/admin`) & Vue 3 + NaiveUI user dashboard (`theme/Xboard`), matching `cedar2025/Xboard`
+- **Frontend:** React + Shadcn UI admin panel (`public/assets/admin`) & Vue 3 + NaiveUI user dashboard (`theme/XboardPlus`)
 - **Real-Time Control Plane:** Workerman WebSocket + Workerman Redis
 - **Data & Caching:** MySQL / SQLite + Redis (`node_users:{id}` non-blocking sets)
 - **Quality & Testing:** PHPUnit 11 + Larastan
@@ -134,8 +134,8 @@ composer audit --locked
 1. **Windows vs Linux:** `composer.lock` targets PHP 8.2+ on Linux; installing on Windows requires `--ignore-platform-req=ext-pcntl --ignore-platform-req=ext-posix` for dev exploration only (Horizon and production WebSocket workers require Linux).
 2. **PROXY Protocol v2 Security:** Only enable `accept_proxy_protocol` on nodes behind trusted forwarding relays and configure `proxy_protocol_trusted_cidrs` alongside host firewall rules so external peers cannot spoof client IPs. Note that L4 PROXY Protocol v2 applies to TCP-based protocols; UDP/QUIC protocols (`Hysteria2`, `TUIC`) require running `xboardnodeplus` directly at the customer-facing edge for real-IP device counting.
 3. **Checkout & Payment Compatibility:** Apply checkout-attempt and installation-lock migrations before starting queue workers. Timed-out gateway attempts are not auto-retried; reconcile callbacks explicitly. CoinPayments verifies signed raw POST bodies; MGate requires configured status/currency/minor-unit `total_amount` settings with TLS verification enabled.
-4. **Installer URL Override:** Set `XBOARD_NODE_INSTALLER_URL` in `.env` (via [config/xboardplus.php](./config/xboardplus.php)) to point machine install commands at your own signed/hosted installer script.
-5. **Frontend Architecture & Separate Relay Panel:** `XboardPlus` ships the full `cedar2025/Xboard`-compatible React + Shadcn UI admin panel (`public/assets/admin`) and Vue 3 + NaiveUI user dashboard (`theme/Xboard`). L4 relay orchestration remains a completely separate panel in [xboardrelayplus](https://github.com/Sakawat-hossain/xboardrelayplus).
+4. **Installer URL Override:** Set `XBOARDPLUS_NODE_INSTALLER_URL` in `.env` (via [config/xboardplus.php](./config/xboardplus.php)) to point machine install commands at your own signed/hosted installer script.
+5. **Frontend Architecture & Separate Relay Panel:** `XboardPlus` ships the full React + Shadcn UI admin panel (`public/assets/admin`) and Vue 3 + NaiveUI user dashboard (`theme/XboardPlus`). L4 relay orchestration remains a completely separate panel in [xboardrelayplus](https://github.com/Sakawat-hossain/xboardrelayplus).
 
 ---
 
