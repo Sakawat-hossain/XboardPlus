@@ -240,17 +240,17 @@ class UserService
     {
         $hadPermanentPlan = ($user->plan_id !== null && $user->expired_at === null);
 
-        $user->plan_id = $plan->id;
-        $user->group_id = $plan->group_id;
-        $user->transfer_enable = $plan->transfer_enable * 1073741824;
-        $user->speed_limit = $plan->speed_limit;
-        $user->device_limit = $plan->device_limit;
-
         if ($hadPermanentPlan) {
             $user->expired_at = null;
         } elseif ($validityDays > 0) {
             $user = $this->extendSubscription($user, $validityDays);
         }
+
+        $user->plan_id = $plan->id;
+        $user->group_id = $plan->group_id;
+        $user->transfer_enable = $plan->transfer_enable * 1073741824;
+        $user->speed_limit = $plan->speed_limit;
+        $user->device_limit = $plan->device_limit;
 
         $user->save();
         app(TrafficResetService::class)->performReset($user, \App\Models\TrafficResetLog::SOURCE_GIFT_CARD);

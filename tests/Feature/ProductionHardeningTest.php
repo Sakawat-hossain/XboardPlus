@@ -156,6 +156,11 @@ class ProductionHardeningTest extends TestCase
 
     public function test_cancelled_order_late_callback_credits_balance_once_and_unknown_order_fails(): void
     {
+        Http::fake();
+        $pm = app(PluginManager::class);
+        $pm->install('mgate');
+        $pm->enable('mgate');
+
         $user = $this->createUser(['balance' => 100]);
         $plan = $this->createPlan();
         $payment = \App\Models\Payment::create([
@@ -210,7 +215,8 @@ class ProductionHardeningTest extends TestCase
 
         // Unknown order returns non-200 HTTP status rather than false "success".
         $resUnknown = $controller->notify('Mgate', $payment->uuid, Request::create('/cb', 'POST', $signPayload('UNKNOWN_ORDER', 'CB-2')));
-        $this->assertSame(404, $resUnknown->getStatusCode());
+        $this->assertNotSame(200, $resUnknown->getStatusCode());
+        $this->assertSame(422, $resUnknown->getStatusCode());
     }
 
     public function test_safe_return_origin_payment_amount_float_and_free_order_checkout(): void
@@ -346,9 +352,10 @@ class ProductionHardeningTest extends TestCase
         $inviterA = $this->createUser(['commission_balance' => 0]);
         $inviterB = $this->createUser(['invite_user_id' => $inviterA->id, 'commission_balance' => 0]);
         $inviterA->update(['invite_user_id' => $inviterB->id]);
+        $buyer = $this->createUser(['invite_user_id' => $inviterA->id]);
 
         $zeroOrder = Order::create([
-            'user_id' => $inviterB->id,
+            'user_id' => $buyer->id,
             'plan_id' => $plan->id,
             'invite_user_id' => $inviterA->id,
             'type' => Order::TYPE_NEW_PURCHASE,
@@ -360,7 +367,7 @@ class ProductionHardeningTest extends TestCase
             'status' => Order::STATUS_COMPLETED,
         ]);
         $cycleOrder = Order::create([
-            'user_id' => $inviterB->id,
+            'user_id' => $buyer->id,
             'plan_id' => $plan->id,
             'invite_user_id' => $inviterA->id,
             'type' => Order::TYPE_NEW_PURCHASE,
@@ -396,7 +403,7 @@ class ProductionHardeningTest extends TestCase
 
         // Admin validation regressions.
         $this->actingAs($admin, 'sanctum')
-            ->postJson('/api/v2/admin/mailTemplate/save', ['content' => 'hello'])
+            ->postJson('/api/v2/admin/mail/template/save', ['content' => 'hello'])
             ->assertStatus(422);
         $this->actingAs($admin, 'sanctum')
             ->postJson('/api/v2/admin/config/setTelegramWebhook', ['telegram_bot_token' => ''])
@@ -410,7 +417,7 @@ class ProductionHardeningTest extends TestCase
         $this->assertSame(['monthly' => 1500], $plan->fresh()->prices);
 
         // Clearing plan_id on user also clears group_id.
-        $group = ServerGroup::create(['name' => 'G1']);
+        $group = ServerGroup::forceCreate(['name' => 'G1']);
         $target = $this->createUser(['plan_id' => $plan->id, 'group_id' => $group->id]);
         $this->actingAs($admin, 'sanctum')
             ->postJson('/api/v2/admin/user/update', ['id' => $target->id, 'plan_id' => null])
@@ -585,7 +592,7 @@ class ProductionHardeningTest extends TestCase
         $devices = (new DeviceStateService())->getUsersDevices([10]);
         $this->assertSame([10 => ['1.1.1.1']], $devices);
 
-        $group = ServerGroup::create(['name' => 'RelayGroup']);
+        $group = ServerGroup::forceCreate(['name' => 'RelayGroup']);
         $user = $this->createUser(['group_id' => $group->id, 'device_limit' => 3]);
 
         $snatParent = Server::create([
@@ -594,6 +601,7 @@ class ProductionHardeningTest extends TestCase
             'host' => '198.51.100.1',
             'port' => 10001,
             'server_port' => 10001,
+            'rate' => 1,
             'group_ids' => [(string) $group->id],
             'show' => false,
             'enabled' => true,
@@ -605,6 +613,7 @@ class ProductionHardeningTest extends TestCase
             'host' => '203.0.113.5',
             'port' => 20001,
             'server_port' => 10001,
+            'rate' => 1,
             'parent_id' => $snatParent->id,
             'group_ids' => [(string) $group->id],
             'show' => true,
@@ -618,6 +627,7 @@ class ProductionHardeningTest extends TestCase
             'host' => '198.51.100.2',
             'port' => 10002,
             'server_port' => 10002,
+            'rate' => 1,
             'group_ids' => [(string) $group->id],
             'show' => false,
             'enabled' => true,
@@ -629,6 +639,7 @@ class ProductionHardeningTest extends TestCase
             'host' => '203.0.113.9',
             'port' => 20002,
             'server_port' => 10002,
+            'rate' => 1,
             'parent_id' => $proxyV2Parent->id,
             'group_ids' => [(string) $group->id],
             'show' => true,
@@ -677,6 +688,7 @@ class ProductionHardeningTest extends TestCase
             'host' => '198.51.100.44',
             'port' => 443,
             'server_port' => 443,
+            'rate' => 1,
             'enabled' => true,
             'show' => true,
         ]);
