@@ -1,39 +1,144 @@
-# XboardPlus — development build
+# XboardPlus
 
-New editable panel UI with clean installation and audited backend fixes. This is an in-progress distribution; full product workflows and deployment verification remain required.
+<div align="center">
 
-## Local setup
-PHP 8.2+, Composer and SQLite/MySQL are required. Redis and queue workers are required for production node synchronization, Horizon and traffic jobs.
+![PHP](https://img.shields.io/badge/PHP-8.2%2B%20(tested%208.3)-green.svg)
+![Laravel](https://img.shields.io/badge/Laravel-12-FF2D20.svg)
+![Redis](https://img.shields.io/badge/Redis-Non--Blocking%20Sets-DC382D.svg)
+[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-1. `composer install`
-2. Copy `.env.example` to `.env`; configure database/cache/Redis/mail.
-3. Create `database/database.sqlite` if using SQLite.
-4. `php artisan key:generate`
-5. `php artisan plus:install your-email@example.com` (prompts for a new password)
-6. `php artisan serve` — user portal `/`, administrator `/admin`.
+</div>
 
-No historical database dump, users, orders, nodes, payment accounts or credentials are imported. The local SQLite database contains only migrations and system templates until installation creates your administrator.
+## 📖 Introduction
 
-## Validation
-Run `php vendor/phpunit/phpunit/phpunit` for application tests (isolated in-memory SQLite), and `php tests/security-regressions.php` for the standalone security regressions. Run `composer validate` and `composer audit --locked` for dependency checks.
+**XboardPlus** is a hardened VPN subscription management and node control panel derived from MIT-licensed Xboard on **Laravel 12 + Octane + Horizon + Workerman**. It focuses on authoritative real-IP device limit enforcement, timing-safe node/relay authentication, non-blocking Redis device state synchronization, and deterministic payment fulfillment.
 
-The dependency lock targets PHP 8.2 compatibility. Windows dependency installation requires `--ignore-platform-req=ext-pcntl --ignore-platform-req=ext-posix` because Horizon uses Linux process extensions. This does not make Horizon or the production WebSocket workers supported on Windows. Install normally on the target Linux host with the required extensions, Redis, and queue workers.
+> This is an active development distribution. Run staging acceptance checks (live payment sandboxes, TLS transports, and Linux/MySQL concurrency) before promoting to production.
 
-Backend checks do not replace live payment, Redis/WebSocket, Linux runtime, and MySQL concurrency acceptance tests. No UI changes were made during the final code verification pass.
+---
 
-## Current limitations
-The new interface implements login, overview, resource listings, search, account password change and a JSON resource editor. Guided forms, subscription purchase/checkout, ticket conversations, settings screens and all protocol flows need further implementation and end-to-end QA. It must not yet be deployed as a finished replacement.
+## ✨ Features
 
-Original MIT license retained in LICENSE. See NOTICE.md.
+- 🚀 **High-Concurrency Control Plane:** Built on Laravel 12 with Laravel Octane, Laravel Horizon queue workers, and a Workerman WebSocket node gateway (`NodeWebSocketServer`).
+- 🛡️ **Authoritative Real-IP Device Limits:** Emits `accept_proxy_protocol` and `proxy_protocol_trusted_cidrs` across TCP-capable protocols (`vmess`, `vless`, `trojan`, `shadowsocks`, `socks`, `http`, `anytls`) so nodes enforce `device_limit` on real client IPs even behind trusted relays.
+- ⚡ **Non-Blocking Redis Device Tracking:** Tracks per-node active users with Redis sets (`node_users:{nodeId}` — zero `KEYS *` scans), enforces atomic DB write throttling (`Cache::add`), and clears stale devices when nodes report disconnected/empty `alive` state.
+- 🔐 **Timing-Safe & Case-Sensitive Auth:** Uses `hash_equals` binary token verification across `Server`, `ServerV2`, `MachineController`, `NodeWorker`, and `RelayController` (with configurable `XBOARD_NODE_INSTALLER_URL` and shell-escaped install commands).
+- 💳 **Hardened Checkout & Fulfillment:** Idempotent checkout reservations per order, concurrent conflict rejection, and strict integer `total_amount` minor-unit callback contracts across bundled payment gateways (`Stripe`, `AlipayF2f`, `Epay`, `Btcpay`, `Coinbase`, `CoinPayments`, `Mgate`, `Telegram`).
+- 🌐 **Full Ecosystem Integration:** Designed to orchestrate [xboardnodeplus](https://github.com/Sakawat-hossain/xboardnodeplus) (`sing-box` + `xray-core`) and [xboardrelayplus](https://github.com/Sakawat-hossain/xboardrelayplus) forwarding nodes cleanly.
 
-## Optional Linux integration tests
+---
 
-`php vendor/phpunit/phpunit/phpunit -c phpunit.integration.xml` runs against real MySQL/MariaDB, Redis and database queues without the ordinary suite's global job mock. Configure database credentials through a private `.env`; the database must be named `xboardplus_integration` and must be disposable. This suite runs `migrate:fresh` on that database; an application guard rejects other database names. It verifies actual traffic jobs, Redis operations and simultaneous cancellations in separate PHP processes. It is excluded from the default SQLite suite.
+## 🧩 XboardPlus Ecosystem
 
-## Checkout and payment compatibility
+| Component | Repository | Role |
+|---|---|---|
+| **Control Panel** | [Sakawat-hossain/XboardPlus](https://github.com/Sakawat-hossain/XboardPlus) | Billing, subscriptions, users, WebSocket/REST node control & device leases |
+| **VPN Node Agent** | [Sakawat-hossain/xboardnodeplus](https://github.com/Sakawat-hossain/xboardnodeplus) | Dual-core (`sing-box` + `xray-core`) node runner with PROXY v2 bridge & device admission |
+| **L4 Relay & Panel** | [Sakawat-hossain/xboardrelayplus](https://github.com/Sakawat-hossain/xboardrelayplus) | Linux TCP/UDP relay with 2-hop PROXY v2 client-IP forwarding & SSH management UI |
 
-Apply the new checkout-attempt and installation-lock migrations before starting workers. Checkout reserves the first payment method per order. Repeated successful requests return the encrypted cached result; concurrent in-progress requests receive a conflict. A timed-out/crashed gateway attempt is not retried automatically because the provider may already have created a session. Reconcile with the provider and process its verified callback, or cancel an unpaid order and create a new one only after confirming its payment state. Do not manually clear reservations to retry an uncertain charge.
+---
 
-All fulfillment callback results must include an integer `total_amount` in panel minor units. CoinPayments uses the signed raw POST body and configured original currency. MGate requires a provider-confirmed status field, success value, currency, and minor-unit `total_amount` contract; it refuses checkout until these settings are configured. No MGate status code is assumed. Its TLS peer/host verification remains enabled.
+## 🚀 Quick Start
 
-Releases use explicit `XBOARDPLUS_VERSION` metadata and manual reviewed installation. No official XboardPlus release feed is configured; checks do not query upstream Xboard commits or execute update shell commands. Live payment sandboxes and production TLS transports remain separate acceptance work.
+### Prerequisites
+
+- **Linux host (recommended for production):** PHP **8.2+** (`cli`, `sqlite3`/`mysql`, `mbstring`, `xml`, `curl`, `zip`, `bcmath`, `redis`, `gd`, `intl`, `pcntl`, `posix`)
+- Composer, Redis server, and SQLite or MySQL/MariaDB
+
+### Installation
+
+```bash
+git clone https://github.com/Sakawat-hossain/XboardPlus.git && \
+cd XboardPlus && \
+composer install --no-interaction --prefer-dist && \
+cp .env.example .env && \
+php artisan key:generate
+```
+
+For local SQLite quick-start:
+
+```bash
+touch database/database.sqlite && \
+php artisan plus:install your-email@example.com && \
+php artisan serve
+```
+
+> After startup, visit:
+> - **User Portal:** `http://127.0.0.1:8000/`
+> - **Admin Portal:** `http://127.0.0.1:8000/admin`
+>
+> ⚠️ No historical database dump, users, nodes, or credentials are shipped. In production, configure Redis, run `php artisan horizon` and the Workerman WebSocket gateway (`NodeWebSocketServer`), and place an HTTPS reverse proxy (Nginx/Caddy) in front of the panel.
+
+---
+
+## 🧪 Verification & Testing
+
+```bash
+# 1. PHP syntax lint across all source, config, and test files
+find app config tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+# 2. Application test suite (isolated in-memory SQLite)
+./vendor/bin/phpunit
+
+# 3. Standalone security regression & dependency checks
+php tests/security-regressions.php
+composer validate
+composer audit --locked
+```
+
+### Optional Linux Integration Suite (MySQL/MariaDB + Real Redis)
+
+```bash
+./vendor/bin/phpunit -c phpunit.integration.xml
+```
+
+> Uses your private `.env` against a disposable database named `xboardplus_integration` (an application guard blocks running `migrate:fresh` against any other database name).
+
+---
+
+## 📖 Documentation
+
+- [Code Verification Summary](./CODE_VERIFICATION.md)
+- [Device Limit Audit](./DEVICE_LIMIT_AUDIT.md)
+- [Device Limit Fix Verification](./DEVICE_LIMIT_FIX_VERIFICATION.md)
+- [Attribution & Provenance](./NOTICE.md)
+- [MIT License](./LICENSE)
+
+---
+
+## 🛠️ Tech Stack
+
+- **Backend:** PHP 8.2+ (verified on 8.3.6), Laravel 12, Laravel Octane, Laravel Horizon
+- **Real-Time Control Plane:** Workerman WebSocket + Workerman Redis
+- **Data & Caching:** MySQL / SQLite + Redis (`node_users:{id}` non-blocking sets)
+- **Quality & Testing:** PHPUnit 11 + Larastan
+
+---
+
+## 🔔 Important Notes
+
+1. **Windows vs Linux:** `composer.lock` targets PHP 8.2+ on Linux; installing on Windows requires `--ignore-platform-req=ext-pcntl --ignore-platform-req=ext-posix` for dev exploration only (Horizon and production WebSocket workers require Linux).
+2. **PROXY Protocol v2 Security:** Only enable `accept_proxy_protocol` on nodes behind trusted forwarding relays and configure `proxy_protocol_trusted_cidrs` alongside host firewall rules so external peers cannot spoof client IPs. Note that L4 PROXY Protocol v2 applies to TCP-based protocols; UDP/QUIC protocols (`Hysteria2`, `TUIC`) require running `xboardnodeplus` directly at the customer-facing edge for real-IP device counting.
+3. **Checkout & Payment Compatibility:** Apply checkout-attempt and installation-lock migrations before starting queue workers. Timed-out gateway attempts are not auto-retried; reconcile callbacks explicitly. CoinPayments verifies signed raw POST bodies; MGate requires configured status/currency/minor-unit `total_amount` settings with TLS verification enabled.
+4. **Installer URL Override:** Set `XBOARD_NODE_INSTALLER_URL` in `.env` (via [config/xboardplus.php](./config/xboardplus.php)) to point machine install commands at your own signed/hosted installer script.
+5. **Current UI Scope:** The new interface covers login, overview, resource listings, search, password updates, and JSON resource editing; full guided checkout/ticket/settings workflows still require completion and end-to-end UI QA before production launch.
+
+---
+
+## 🤝 Contributing
+
+Issues and Pull Requests are welcome to improve stability, test coverage, and panel-to-node integration.
+
+---
+
+## 📄 License & Attribution
+
+Original MIT license is retained in [LICENSE](./LICENSE). Provenance and modifications are documented in [NOTICE.md](./NOTICE.md).
+
+## ⚠️ Disclaimer
+
+This project is intended strictly for authorized network management, learning, and self-hosted infrastructure testing. Operators are responsible for compliance with applicable laws in their jurisdiction.
+
+## 📈 Star History
+
+[![Stargazers over time](https://starchart.cc/Sakawat-hossain/XboardPlus.svg)](https://starchart.cc/Sakawat-hossain/XboardPlus)
