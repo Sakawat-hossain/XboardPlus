@@ -8,7 +8,34 @@ class UpdateService
     public const UPDATE_CHECK_INTERVAL = 86400;
     public const CACHE_LAST_CHECK = 'XBOARDPLUS_LAST_RELEASE_CHECK';
 
-    public function getCurrentVersion(): string { return (string) config('xboardplus.version', '0.1.0-dev'); }
+    public function getCurrentVersion(): string { return (string) config('xboardplus.version', '1.0.1'); }
+
+    /**
+     * Compute the next semantic version following 1.0.1 .. 1.0.9 -> 1.1.0 progression.
+     */
+    public static function nextVersion(string $current): string
+    {
+        $clean = ltrim(trim($current), 'vV');
+        if (!preg_match('/^(\d+)\.(\d+)\.(\d+)/', $clean, $m)) {
+            throw new \InvalidArgumentException("Invalid semantic version: {$current}");
+        }
+        $major = (int) $m[1];
+        $minor = (int) $m[2];
+        $patch = (int) $m[3];
+
+        if ($patch < 9) {
+            $patch++;
+        } elseif ($minor < 9) {
+            $minor++;
+            $patch = 0;
+        } else {
+            $major++;
+            $minor = 0;
+            $patch = 0;
+        }
+
+        return "{$major}.{$minor}.{$patch}";
+    }
     public function updateVersionCache(): void { /* Version is explicit release metadata, not a mutable Git cache. */ }
     public function checkForUpdates(): array
     {

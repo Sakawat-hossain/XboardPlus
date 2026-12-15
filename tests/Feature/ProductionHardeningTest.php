@@ -724,4 +724,18 @@ class ProductionHardeningTest extends TestCase
         app(\App\Support\Setting::class)->reload();
         $this->assertSame('XboardPlus', admin_setting('frontend_theme'));
     }
+
+    public function test_version_footer_and_decimal_progression(): void
+    {
+        $this->assertSame('1.0.1', app(\App\Services\UpdateService::class)->getCurrentVersion());
+        $this->assertSame('1.0.2', \App\Services\UpdateService::nextVersion('1.0.1'));
+        $this->assertSame('1.0.9', \App\Services\UpdateService::nextVersion('1.0.8'));
+        $this->assertSame('1.1.0', \App\Services\UpdateService::nextVersion('1.0.9'));
+        $this->assertSame('2.0.0', \App\Services\UpdateService::nextVersion('v1.9.9'));
+
+        $this->get('/admin')
+            ->assertOk()
+            ->assertSee('"1.0.1"', false)
+            ->assertSee('?v=1.0.1', false);
+    }
 }
