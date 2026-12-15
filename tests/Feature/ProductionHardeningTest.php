@@ -735,7 +735,7 @@ class ProductionHardeningTest extends TestCase
 
         $this->get('/admin')
             ->assertOk()
-            ->assertSee('"1.0.1"', false)
+            ->assertSee("version: '1.0.1'", false)
             ->assertSee('?v=1.0.1', false);
     }
 }
