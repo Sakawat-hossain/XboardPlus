@@ -66,7 +66,7 @@
       <script src="/assets/admin/{{ $locale }}"></script>
     @endforeach
     @foreach($scripts as $js)
-      <script type="module" crossorigin src="/assets/admin/{{ $js }}?v={{ urlencode($version) }}"></script>
+      <script type="module" crossorigin src="/assets/admin/{{ $js }}?v={{ urlencode($version) }}-{{ substr((string) @md5_file(public_path('assets/admin/' . $js)), 0, 6) }}"></script>
     @endforeach
   @else
     {{-- Fallback: hardcoded paths for backward compatibility --}}
