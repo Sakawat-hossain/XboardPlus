@@ -46,7 +46,7 @@ $results['available_periods']=$v;
 
 
 $c->instance('db.schema',Capsule::schema());
-$migration=require 'D:/My GitHub/admin.jsssbd.com/xboardplus/database/migrations/2025_07_01_122908_create_gift_card_tables.php';
+$migration=require dirname(__DIR__) . '/database/migrations/2025_07_01_122908_create_gift_card_tables.php';
 $migration->up();
 $template=App\Models\GiftCardTemplate::create(['name'=>'Synthetic','type'=>1,'status'=>1,'rewards'=>['balance'=>1000],'admin_id'=>1]);
 App\Models\GiftCardCode::create(['template_id'=>$template->id,'code'=>'GCSYNTHETIC1','max_usage'=>1]);
@@ -55,7 +55,7 @@ $g1=(new App\Services\GiftCardService('GCSYNTHETIC1'))->setUser(User::find($u3->
 $g2=(new App\Services\GiftCardService('GCSYNTHETIC1'))->setUser(User::find($u3->id))->validate();
 $g1->redeem(); try { $g2->redeem(); } catch (\App\Exceptions\ApiException $e) {}
 $results['gift_card_stale_redemptions']=['expected_balance'=>1000,'actual_balance'=>User::find($u3->id)->balance,'actual_usage_records'=>App\Models\GiftCardUsage::count(),'recorded_usage_count'=>App\Models\GiftCardCode::first()->usage_count];
-require 'D:/My GitHub/admin.jsssbd.com/xboardplus/plugins-core/Epay/Plugin.php';
+require dirname(__DIR__) . '/plugins-core/Epay/Plugin.php';
 $epay=new Plugin\Epay\Plugin('epay'); $epay->setConfig(['key'=>'synthetic-key']);
 $payload=['out_trade_no'=>'synthetic-order','trade_no'=>'synthetic-gateway','money'=>'0.01','trade_status'=>'WAIT_BUYER_PAY'];
 ksort($payload); $payload['sign']=md5(stripslashes(urldecode(http_build_query($payload))).'synthetic-key'); $payload['sign_type']='MD5';

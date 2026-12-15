@@ -20,10 +20,7 @@ class NodeWebSocketServer extends Command
         global $argv;
         $action = $this->argument('action');
 
-        $argv[1] = $action;
-        if ($this->option('d')) {
-            $argv[2] = '-d';
-        }
+        $argv = $this->option('d') ? [$argv[0], $action, '-d'] : [$argv[0], $action];
 
         $host = $this->option('host');
         $port = $this->option('port');
