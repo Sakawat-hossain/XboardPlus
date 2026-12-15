@@ -35,14 +35,18 @@ class RemainingWorkRegressionTest extends TestCase
         $this->assertSame($result,$service->checkout($user->id,$order->trade_no,$payment->id));
         $this->assertStringNotContainsString('session-secret',DB::table('order_checkout_attempts')->value('result'));
     }
-    public function test_reserved_method_cannot_be_switched(): void
+    public function test_checkout_supports_multi_channel_switching_and_guards_callbacks(): void
     {
         [$user,$order,$payment]=$this->fixture();
-        $this->gateway()->shouldReceive('pay')->once()->andReturn(['type'=>1,'data'=>'session']);
+        $payment2 = Payment::create(['uuid'=>bin2hex(random_bytes(16)),'payment'=>'Test2','name'=>'Test2','enable'=>1,'config'=>[]]);
+        $uninitiatedPayment = Payment::create(['uuid'=>bin2hex(random_bytes(16)),'payment'=>'Test3','name'=>'Test3','enable'=>1,'config'=>[]]);
+        $this->gateway()->shouldReceive('pay')->twice()->andReturn(['type'=>1,'data'=>'session-1'], ['type'=>1,'data'=>'session-2']);
         $service=app(OrderCheckoutService::class);
         $service->checkout($user->id,$order->trade_no,$payment->id);
-        $this->expectException(ApiException::class);
-        $service->checkout($user->id,$order->trade_no,$payment->id+1);
+        $service->checkout($user->id,$order->trade_no,$payment2->id);
+        $this->assertSame($order->total_amount, \App\Services\PaymentGuard::resolveExpectedAmount($order->fresh(), $payment, 'Test'));
+        $this->assertSame($order->total_amount, \App\Services\PaymentGuard::resolveExpectedAmount($order->fresh(), $payment2, 'Test2'));
+        $this->assertNull(\App\Services\PaymentGuard::resolveExpectedAmount($order->fresh(), $uninitiatedPayment, 'Test3'));
     }
     public function test_inflight_checkout_rejects_second_request(): void
     {

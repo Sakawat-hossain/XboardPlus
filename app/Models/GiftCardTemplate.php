@@ -132,6 +132,11 @@ class GiftCardTemplate extends Model
                     return false;
                 }
                 break;
+            case self::TYPE_MYSTERY:
+                if (empty($this->eligibleMysteryRewards($user))) {
+                    return false;
+                }
+                break;
         }
 
         $conditions = $this->conditions ?? [];
@@ -179,19 +184,26 @@ class GiftCardTemplate extends Model
 
         // 处理盲盒随机奖励
         if ($this->type === self::TYPE_MYSTERY && isset($this->rewards['random_rewards'])) {
-            $randomRewards = $this->rewards['random_rewards'];
-            $totalWeight = array_sum(array_column($randomRewards, 'weight'));
-            $random = mt_rand(1, $totalWeight);
-            $currentWeight = 0;
+            $randomRewards = $this->eligibleMysteryRewards($user);
+            $totalWeight = (int) array_sum(array_column($randomRewards, 'weight'));
+            if ($totalWeight > 0) {
+                $random = mt_rand(1, $totalWeight);
+                $currentWeight = 0;
 
-            foreach ($randomRewards as $reward) {
-                $currentWeight += $reward['weight'];
-                if ($random <= $currentWeight) {
-                    $actualRewards = array_merge($actualRewards, $reward);
-                    unset($actualRewards['weight']);
-                    break;
+                foreach ($randomRewards as $reward) {
+                    $weight = (int) ($reward['weight'] ?? 0);
+                    if ($weight <= 0) {
+                        continue;
+                    }
+                    $currentWeight += $weight;
+                    if ($random <= $currentWeight) {
+                        $actualRewards = array_merge($actualRewards, $reward);
+                        unset($actualRewards['weight']);
+                        break;
+                    }
                 }
             }
+            unset($actualRewards['random_rewards']);
         }
 
         // 处理节日等特殊奖励(通用逻辑)
@@ -215,6 +227,36 @@ class GiftCardTemplate extends Model
         }
 
         return $actualRewards;
+    }
+
+    /**
+     * Filter mystery gift card rewards to entries eligible for the given user.
+     */
+    private function eligibleMysteryRewards(User $user): array
+    {
+        $pool = $this->rewards['random_rewards'] ?? [];
+        if (!is_array($pool)) {
+            return [];
+        }
+
+        return array_values(array_filter($pool, fn ($reward) => is_array($reward) && $this->isMysteryRewardEligible($user, $reward)));
+    }
+
+    private function isMysteryRewardEligible(User $user, array $reward): bool
+    {
+        if (isset($reward['plan_id']) && $user->isActive()) {
+            return false;
+        }
+        $needsPlan = isset($reward['transfer_enable']) || isset($reward['expire_days']) || isset($reward['reset_package']);
+        if (!isset($reward['plan_id']) && $needsPlan && !$user->plan_id) {
+            return false;
+        }
+        if (isset($reward['expire_days']) && !isset($reward['plan_id']) && !isset($reward['transfer_enable']) && !isset($reward['reset_package']) && !isset($reward['balance'])) {
+            if ($user->plan_id !== null && $user->expired_at === null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

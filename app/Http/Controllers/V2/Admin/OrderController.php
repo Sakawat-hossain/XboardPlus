@@ -71,18 +71,36 @@ class OrderController extends Controller
 
     private function applyFilters(Request $request, Builder $builder): void
     {
-        if (!$request->has('filter')) {
+        $filters = $request->input('filter');
+        if (!is_array($filters) || empty($filters)) {
             return;
         }
 
-        collect($request->input('filter'))->each(function ($filter) use ($builder) {
+        $allowedFields = [
+            'id', 'user_id', 'plan_id', 'payment_id', 'trade_no', 'callback_no',
+            'status', 'type', 'period', 'total_amount', 'balance_amount',
+            'discount_amount', 'surplus_amount', 'refund_amount',
+            'commission_status', 'commission_balance', 'invite_user_id',
+            'paid_at', 'created_at', 'updated_at',
+        ];
+
+        foreach ($filters as $filter) {
+            if (!is_array($filter) || empty($filter['id']) || !is_string($filter['id'])) {
+                continue;
+            }
             $field = $filter['id'];
-            $value = $filter['value'];
+            if (!in_array($field, $allowedFields, true)) {
+                continue;
+            }
+            $value = $filter['value'] ?? null;
+            if ($value === null || $value === '' || $value === []) {
+                continue;
+            }
 
             $builder->where(function ($query) use ($field, $value) {
                 $this->buildFilterQuery($query, $field, $value);
             });
-        });
+        }
     }
 
     private function buildFilterQuery(Builder $query, string $field, mixed $value): void
@@ -100,6 +118,15 @@ class OrderController extends Controller
         }
 
         [$operator, $filterValue] = explode(':', $value, 2);
+        $opLower = strtolower($operator);
+        if ($opLower === 'null') {
+            $query->whereNull($field);
+            return;
+        }
+        if ($opLower === 'notnull') {
+            $query->whereNotNull($field);
+            return;
+        }
 
         // Convert numeric strings to appropriate type
         if (is_numeric($filterValue)) {
@@ -109,7 +136,7 @@ class OrderController extends Controller
         }
 
         // Apply operator
-        $query->where($field, match (strtolower($operator)) {
+        $query->where($field, match ($opLower) {
             'eq' => '=',
             'gt' => '>',
             'gte' => '>=',
@@ -117,27 +144,32 @@ class OrderController extends Controller
             'lte' => '<=',
             'like' => 'like',
             'notlike' => 'not like',
-            'null' => static fn($q) => $q->whereNull($field),
-            'notnull' => static fn($q) => $q->whereNotNull($field),
             default => 'like'
-        }, match (strtolower($operator)) {
+        }, match ($opLower) {
             'like', 'notlike' => "%{$filterValue}%",
-            'null', 'notnull' => null,
             default => $filterValue
         });
     }
 
     private function applySorting(Request $request, Builder $builder): void
     {
-        if (!$request->has('sort')) {
+        $sorts = $request->input('sort');
+        if (!is_array($sorts) || empty($sorts)) {
             return;
         }
 
-        collect($request->input('sort'))->each(function ($sort) use ($builder) {
+        $allowedFields = ['id', 'user_id', 'plan_id', 'status', 'type', 'total_amount', 'commission_status', 'commission_balance', 'paid_at', 'created_at', 'updated_at'];
+        foreach ($sorts as $sort) {
+            if (!is_array($sort) || empty($sort['id']) || !is_string($sort['id'])) {
+                continue;
+            }
             $field = $sort['id'];
-            $direction = $sort['desc'] ? 'DESC' : 'ASC';
+            if (!in_array($field, $allowedFields, true)) {
+                continue;
+            }
+            $direction = !empty($sort['desc']) ? 'DESC' : 'ASC';
             $builder->orderBy($field, $direction);
-        });
+        }
     }
 
     public function paid(Request $request)
@@ -223,7 +255,7 @@ class OrderController extends Controller
             $period = $request->input('period');
             $order->period = PlanService::getPeriodKey((string) $period);
             $order->trade_no = Helper::guid();
-            $order->total_amount = $request->input('total_amount');
+            $order->total_amount = (int) round((float) $request->input('total_amount'));
 
             if (PlanService::getPeriodKey((string) $order->period) === Plan::PERIOD_RESET_TRAFFIC) {
                 $order->type = Order::TYPE_RESET_TRAFFIC;

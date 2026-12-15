@@ -112,12 +112,12 @@ class NodeWorker
                 return;
             }
 
-            $service = app(DeviceStateService::class);
-            foreach ($pendingNodeIds as $nodeId) {
-                $nodeId = (int) $nodeId;
-                if (NodeRegistry::get($nodeId) !== null) {
-                    NodeEventHandlers::pushDeviceStateToNode($nodeId, $service);
-                }
+            $connectedIds = array_values(array_filter(
+                array_map('intval', $pendingNodeIds),
+                fn(int $nodeId) => $nodeId > 0 && NodeRegistry::get($nodeId) !== null
+            ));
+            if (!empty($connectedIds)) {
+                \App\Services\DeviceSync::syncNodes($connectedIds, app(DeviceStateService::class));
             }
         });
     }

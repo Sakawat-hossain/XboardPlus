@@ -13,14 +13,14 @@
   <script>
     window.routerBase = "/";
     window.settings = {
-      title: '{{$title}}',
-      assets_path: '/theme/{{$theme}}/assets',
+      title: @js($title),
+      assets_path: @js('/theme/' . $theme . '/assets'),
       theme: {
-        color: '{{ $theme_config['theme_color'] ?? "default" }}',
+        color: @js($theme_config['theme_color'] ?? 'default'),
       },
-      version: '{{$version}}',
-      background_url: '{{ $theme_config['background_url'] ?? '' }}',
-      description: '{{$description}}',
+      version: @js($version),
+      background_url: @js($theme_config['background_url'] ?? ''),
+      description: @js($description),
       i18n: [
         'zh-CN',
         'en-US',
@@ -30,7 +30,7 @@
         'zh-TW',
         'fa-IR'
       ],
-      logo: '{{$logo}}'
+      logo: @js($logo)
     }
   </script>
   <div id="app"></div>

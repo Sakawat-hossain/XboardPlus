@@ -37,6 +37,7 @@ class Kernel extends ConsoleKernel
         $schedule->command('check:traffic-exceeded')->everyMinute()->onOneServer()->withoutOverlapping(10)->runInBackground();
         // reset
         $schedule->command('reset:traffic')->everyMinute()->onOneServer()->withoutOverlapping(10);
+        $schedule->command('reset:traffic', ['--overdue'])->hourly()->onOneServer()->withoutOverlapping(30);
         $schedule->command('reset:log')->daily()->onOneServer();
         // send
         $schedule->command('send:remindMail', ['--force'])->dailyAt('11:30')->onOneServer();
@@ -44,6 +45,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('horizon:snapshot')->everyFiveMinutes()->onOneServer();
         // cleanup stale online_count (GC for Redis TTL expiration)
         $schedule->command('cleanup:online-status')->everyFiveMinutes()->onOneServer();
+        // node & horizon watchdog
+        $schedule->command('node:watch')->everyMinute()->onOneServer()->withoutOverlapping(3);
         // backup Timing
         // if (env('ENABLE_AUTO_BACKUP_AND_UPDATE', false)) {
         //     $schedule->command('backup:database', ['true'])->daily()->onOneServer();
@@ -63,7 +66,10 @@ class Kernel extends ConsoleKernel
 
         try {
             app(PluginManager::class)->initializeEnabledPlugins();
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Plugin initialization failed during console boot', [
+                'error' => $e->getMessage(),
+            ]);
         }
         require base_path('routes/console.php');
     }

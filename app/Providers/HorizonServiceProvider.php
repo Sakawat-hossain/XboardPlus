@@ -3,41 +3,38 @@
 namespace App\Providers;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Laravel\Horizon\Horizon;
 use Laravel\Horizon\HorizonApplicationServiceProvider;
 
 class HorizonServiceProvider extends HorizonApplicationServiceProvider
 {
-    /**
-     * Bootstrap any application services.
-     *
-     * @return void
-     */
-    public function boot()
+    public function boot(): void
     {
         parent::boot();
-
-        // Horizon::routeSmsNotificationsTo('15556667777');
-        // Horizon::routeMailNotificationsTo('example@example.com');
-        // Horizon::routeSlackNotificationsTo('slack-webhook-url', '#channel');
-
-        // Horizon::night();
     }
 
     /**
-     * Register the Horizon gate.
-     *
-     * This gate determines who can access Horizon in non-local environments.
-     *
-     * @return void
+     * Authorize both session/request users and Sanctum bearer admins so /monitor/*
+     * and /api/v2/admin/system/getQueueMasters work consistently.
      */
-    protected function gate()
+    protected function authorization(): void
     {
-        Gate::define('viewHorizon', function ($user) {
-            return in_array($user->email, [
-                //
-            ]);
+        $this->gate();
+
+        Horizon::auth(function (Request $request) {
+            $user = $request->user() ?? Auth::guard('sanctum')->user();
+            return Gate::forUser($user)->allows('viewHorizon', [$user]);
+        });
+    }
+
+    protected function gate(): void
+    {
+        Gate::define('viewHorizon', function ($user = null) {
+            return $user !== null
+                && (bool) $user->is_admin
+                && !(bool) $user->banned;
         });
     }
 }

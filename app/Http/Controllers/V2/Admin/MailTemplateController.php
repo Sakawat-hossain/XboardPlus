@@ -32,7 +32,10 @@ class MailTemplateController extends Controller
 
     public function get(Request $request)
     {
-        $name = $request->input('name');
+        $data = $request->validate([
+            'name' => ['required', 'string', 'regex:/^[a-zA-Z0-9._-]+$/'],
+        ]);
+        $name = $data['name'];
         $meta = MailTemplate::getMeta($name);
         if (!$meta) {
             return $this->fail([404, '模板不存在']);
@@ -80,7 +83,10 @@ class MailTemplateController extends Controller
 
     public function reset(Request $request)
     {
-        $name = $request->input('name');
+        $data = $request->validate([
+            'name' => ['required', 'string', 'regex:/^[a-zA-Z0-9._-]+$/'],
+        ]);
+        $name = $data['name'];
         $meta = MailTemplate::getMeta($name);
         if (!$meta) {
             return $this->fail([404, '模板不存在']);
@@ -93,7 +99,11 @@ class MailTemplateController extends Controller
 
     public function test(Request $request)
     {
-        $name = $request->input('name');
+        $data = $request->validate([
+            'name' => ['required', 'string', 'regex:/^[a-zA-Z0-9._-]+$/'],
+            'email' => 'nullable|email',
+        ]);
+        $name = $data['name'];
         $meta = MailTemplate::getMeta($name);
         if (!$meta) {
             return $this->fail([404, '模板不存在']);

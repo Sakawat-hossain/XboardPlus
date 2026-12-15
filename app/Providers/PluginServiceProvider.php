@@ -28,5 +28,20 @@ class PluginServiceProvider extends ServiceProvider
                 mkdir($path, 0755, true);
             }
         }
+
+        // Ensure bundled plugins-core/ implementations always take precedence over user plugins/.
+        spl_autoload_register(static function (string $class): void {
+            if (!str_starts_with($class, 'Plugin\\')) {
+                return;
+            }
+            $relative = str_replace('\\', DIRECTORY_SEPARATOR, substr($class, 7)) . '.php';
+            foreach ([base_path('plugins-core'), base_path('plugins')] as $root) {
+                $candidate = $root . DIRECTORY_SEPARATOR . $relative;
+                if (is_file($candidate)) {
+                    require_once $candidate;
+                    return;
+                }
+            }
+        }, true, true);
     }
 }

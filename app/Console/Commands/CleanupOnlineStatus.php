@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\User;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 class CleanupOnlineStatus extends Command
 {
@@ -13,12 +14,27 @@ class CleanupOnlineStatus extends Command
 
     public function handle(): void
     {
-        $affected = User::where('online_count', '>', 0)
-            ->where(function ($query) {
-                $query->where('last_online_at', '<', now()->subMinutes(10))
+        $cutoff = now()->subMinutes(10);
+        $affected = 0;
+
+        User::where('online_count', '>', 0)
+            ->where(function ($query) use ($cutoff) {
+                $query->where('last_online_at', '<', $cutoff)
                     ->orWhereNull('last_online_at');
             })
-            ->update(['online_count' => 0]);
+            ->chunkById(500, function ($users) use ($cutoff, &$affected) {
+                DB::transaction(function () use ($users, $cutoff, &$affected) {
+                    $ids = $users->pluck('id')->all();
+                    $affected += User::whereIn('id', $ids)
+                        ->where('online_count', '>', 0)
+                        ->where(function ($query) use ($cutoff) {
+                            $query->where('last_online_at', '<', $cutoff)
+                                ->orWhereNull('last_online_at');
+                        })
+                        ->lockForUpdate()
+                        ->update(['online_count' => 0]);
+                });
+            });
 
         if ($affected > 0) {
             $this->info("Reset online_count for {$affected} stale users.");

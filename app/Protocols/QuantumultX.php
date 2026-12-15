@@ -19,6 +19,21 @@ class QuantumultX extends AbstractProtocol
         Server::TYPE_HTTP,
     ];
 
+    protected $protocolRequirements = [
+        '*.vmess.protocol_settings.network' => [
+            'whitelist' => ['tcp', 'ws'],
+            'strict' => true,
+        ],
+        '*.vless.protocol_settings.network' => [
+            'whitelist' => ['tcp', 'ws'],
+            'strict' => true,
+        ],
+        '*.trojan.protocol_settings.network' => [
+            'whitelist' => ['tcp', 'ws'],
+            'strict' => true,
+        ],
+    ];
+
     public function handle()
     {
         $servers = $this->servers;
@@ -123,7 +138,7 @@ class QuantumultX extends AbstractProtocol
     private static function applyTransportSettings(&$config, $settings, bool $nativeTls = false, ?array $tlsData = null)
     {
         $tlsMode = (int) data_get($settings, 'tls', 0);
-        $network = data_get($settings, 'network', 'tcp');
+        $network = data_get($settings, 'network') ?: 'tcp';
         $host = null;
         $isWs = $network === 'ws';
 

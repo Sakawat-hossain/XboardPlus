@@ -17,7 +17,9 @@ class TelegramService
 
     public function __construct(?string $token = null)
     {
-        $botToken = admin_setting('telegram_bot_token', $token);
+        $botToken = (is_string($token) && trim($token) !== '')
+            ? trim($token)
+            : (string) admin_setting('telegram_bot_token', '');
         $this->apiUrl = "https://api.telegram.org/bot{$botToken}/";
 
         $this->http = Http::timeout(30)
@@ -27,9 +29,25 @@ class TelegramService
             ]);
     }
 
+    public static function escapeMarkdownPreservingCodeSpans(string $text): string
+    {
+        $parts = preg_split('/(`[^`]*`)/u', $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if ($parts === false) {
+            return preg_replace('/(?<!\\\\)_/', '\_', $text) ?? $text;
+        }
+        foreach ($parts as $idx => $part) {
+            if ($idx % 2 === 0) {
+                $parts[$idx] = preg_replace('/(?<!\\\\)_/', '\_', $part) ?? $part;
+            }
+        }
+        return implode('', $parts);
+    }
+
     public function sendMessage(int $chatId, string $text, string $parseMode = ''): void
     {
-        $text = $parseMode === 'markdown' ? str_replace('_', '\_', $text) : $text;
+        $text = strtolower($parseMode) === 'markdown'
+            ? self::escapeMarkdownPreservingCodeSpans($text)
+            : $text;
 
         $this->request('sendMessage', [
             'chat_id' => $chatId,
@@ -78,6 +96,13 @@ class TelegramService
                 return;
             }
 
+            $commands = array_values(array_map(function ($cmd) {
+                if (is_array($cmd) && isset($cmd['command']) && is_string($cmd['command'])) {
+                    $cmd['command'] = ltrim($cmd['command'], '/');
+                }
+                return $cmd;
+            }, $commands));
+
             $this->request('setMyCommands', [
                 'commands' => json_encode($commands),
                 'scope' => json_encode(['type' => 'default'])
@@ -88,7 +113,7 @@ class TelegramService
                 'commands' => $commands
             ]);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error('Telegram Bot 命令注册失败', [
                 'error' => $e->getMessage(),
                 'trace' => $e->getTraceAsString()
@@ -114,7 +139,10 @@ class TelegramService
 
     public function sendMessageWithAdmin(string $message, bool $isStaff = false): void
     {
-        $query = User::where('telegram_id', '!=', null);
+        $query = User::whereNotNull('telegram_id')
+            ->where(function ($q) {
+                $q->where('banned', 0)->orWhereNull('banned');
+            });
         $query->where(
             fn($q) => $q->where('is_admin', 1)
                 ->when($isStaff, fn($q) => $q->orWhere('is_staff', 1))
@@ -122,6 +150,52 @@ class TelegramService
         $users = $query->get();
         foreach ($users as $user) {
             SendTelegramJob::dispatch($user->telegram_id, $message);
+        }
+    }
+
+    /**
+     * Send an infrastructure/ops alert directly via HTTP with a short timeout
+     * (no queue dependency, no retry storm).
+     */
+    public function sendDirectMessage(int|string $chatId, string $text, int $timeoutSeconds = 4, string $parseMode = ''): void
+    {
+        $botToken = trim((string) admin_setting('telegram_bot_token', ''));
+        if ($botToken === '') {
+            return;
+        }
+        $payload = [
+            'chat_id' => $chatId,
+            'text' => strtolower($parseMode) === 'markdown'
+                ? self::escapeMarkdownPreservingCodeSpans($text)
+                : $text,
+        ];
+        if ($parseMode !== '') {
+            $payload['parse_mode'] = $parseMode;
+        }
+        try {
+            Http::timeout(max(1, min(10, $timeoutSeconds)))
+                ->withHeaders(['Accept' => 'application/json'])
+                ->get("https://api.telegram.org/bot{$botToken}/sendMessage", $payload);
+        } catch (\Throwable $e) {
+            Log::warning('Direct Telegram alert failed', [
+                'chat_id' => $chatId,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    public function sendDirectAdminAlert(string $message, int $timeoutSeconds = 4, bool $isStaff = false): void
+    {
+        $query = User::whereNotNull('telegram_id')
+            ->where(function ($q) {
+                $q->where('banned', 0)->orWhereNull('banned');
+            })
+            ->where(
+                fn($q) => $q->where('is_admin', 1)
+                    ->when($isStaff, fn($q) => $q->orWhere('is_staff', 1))
+            );
+        foreach ($query->get() as $user) {
+            $this->sendDirectMessage($user->telegram_id, $message, $timeoutSeconds);
         }
     }
 
@@ -147,7 +221,7 @@ class TelegramService
 
             return $data;
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error('Telegram API 请求失败', [
                 'method' => $method,
                 'params' => $params,

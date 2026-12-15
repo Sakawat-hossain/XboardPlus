@@ -55,8 +55,8 @@ class MachineController extends Controller
             if (array_key_exists('notes', $params)) {
                 $update['notes'] = $params['notes'];
             }
-            if (array_key_exists('is_active', $params)) {
-                $update['is_active'] = $params['is_active'];
+            if (array_key_exists('is_active', $params) && $params['is_active'] !== null) {
+                $update['is_active'] = (bool) $params['is_active'];
             }
             $machine->update($update);
             return $this->success(true);

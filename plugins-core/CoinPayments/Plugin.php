@@ -49,9 +49,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function pay($order): array
     {
-        $parseUrl = parse_url($order['return_url']);
-        $port = isset($parseUrl['port']) ? ":{$parseUrl['port']}" : '';
-        $successUrl = "{$parseUrl['scheme']}://{$parseUrl['host']}{$port}";
+        $successUrl = safe_return_origin($order['return_url'] ?? null);
 
         $params = [
             'cmd' => '_pay_simple',
@@ -79,7 +77,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
     {
         $raw = request()->getContent();
         $secret = trim((string) $this->getConfig('coinpayments_ipn_secret', ''));
-        $signature = (string) request()->header('HMAC', '');
+        $signature = strtolower((string) request()->header('HMAC', ''));
         if ($secret === '' || !hash_equals(hash_hmac('sha512', $raw, $secret), $signature)) {
             throw new ApiException('HMAC signature does not match', 400);
         }
@@ -99,7 +97,9 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             return ['trade_no' => $data['item_number'], 'callback_no' => $data['txn_id'],
                 'total_amount' => $amount, 'custom_result' => 'IPN OK'];
         }
-        if ($status < 0) throw new ApiException('Payment Timed Out or Error');
+        if ($status < 0) {
+            return ['ignored' => true, 'custom_result' => 'IPN OK: failed'];
+        }
         return ['ignored' => true, 'custom_result' => 'IPN OK: pending'];
     }
 }

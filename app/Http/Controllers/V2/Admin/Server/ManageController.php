@@ -52,8 +52,15 @@ class ManageController extends Controller
     public function save(ServerSave $request)
     {
         $params = $request->validated();
-        if ($request->input('id')) {
-            $server = Server::find($request->input('id'));
+        $id = (int) $request->input('id', 0);
+        if (isset($params['parent_id']) && $params['parent_id'] !== null) {
+            $params['parent_id'] = (int) $params['parent_id'];
+            if ($id > 0 && $params['parent_id'] === $id) {
+                return $this->fail([422, '父节点不能指向自身']);
+            }
+        }
+        if ($id > 0) {
+            $server = Server::find($id);
             if (!$server) {
                 return $this->fail([400202, '服务器不存在']);
             }

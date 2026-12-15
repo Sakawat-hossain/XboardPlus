@@ -285,6 +285,6 @@ class Helper
      */
     public static function escapeMarkdown(string $text): string
     {
-        return str_replace(['_', '*', '`', '['], ['\_', '\*', '\`', '\['], $text);
+        return preg_replace('/(?<!\\\\)([_*`\[])/', '\\\\$1', $text) ?? $text;
     }
 }

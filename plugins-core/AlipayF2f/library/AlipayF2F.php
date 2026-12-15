@@ -1,4 +1,5 @@
 <?php
+
 namespace Plugin\AlipayF2f\library;
 
 use Illuminate\Support\Facades\Http;
@@ -14,79 +15,96 @@ class AlipayF2F
     public $notifyUrl;
     public $response;
 
-    public function __construct()
-    {
-    }
-
     public function verify($data): bool
     {
         if (is_string($data)) {
             parse_str($data, $data);
         }
-        $sign = $data['sign'];
-        unset($data['sign']);
-        unset($data['sign_type']);
-        ksort($data);
-        $data = $this->buildQuery($data);
-        $res = "-----BEGIN PUBLIC KEY-----\n" .
-            wordwrap($this->alipayPublicKey, 64, "\n", true) .
-            "\n-----END PUBLIC KEY-----";
-        if ("RSA2" == $this->signType) {
-            $result = (openssl_verify($data, base64_decode($sign), $res, OPENSSL_ALGO_SHA256) === 1);
-        } else {
-            $result = (openssl_verify($data, base64_decode($sign), $res) === 1);
+        if (!is_array($data)) {
+            return false;
         }
-        openssl_free_key(openssl_get_publickey($res));
-        return $result;
+
+        $sign = $data['sign'] ?? null;
+        if (!is_string($sign) || $sign === '') {
+            return false;
+        }
+
+        $signType = strtoupper((string) ($data['sign_type'] ?? $this->signType));
+        if (!in_array($signType, ['RSA', 'RSA2'], true)) {
+            return false;
+        }
+
+        unset($data['sign'], $data['sign_type']);
+        $payload = $this->buildQuery($data);
+        if ($payload === '') {
+            return false;
+        }
+
+        $pem = $this->formatPublicKey((string) $this->alipayPublicKey);
+        $publicKey = openssl_pkey_get_public($pem);
+        if ($publicKey === false) {
+            return false;
+        }
+
+        $algo = $signType === 'RSA2' ? OPENSSL_ALGO_SHA256 : OPENSSL_ALGO_SHA1;
+        $decodedSign = base64_decode($sign, true);
+        if ($decodedSign === false) {
+            return false;
+        }
+
+        return openssl_verify($payload, $decodedSign, $publicKey, $algo) === 1;
     }
 
-    public function setBizContent($bizContent = [])
+    public function setBizContent($bizContent = []): void
     {
-        $this->bizContent = json_encode($bizContent);
+        $this->bizContent = json_encode($bizContent, JSON_UNESCAPED_UNICODE);
     }
 
-    public function setMethod($method)
+    public function setMethod($method): void
     {
         $this->method = $method;
     }
 
-    public function setAppId($appId)
+    public function setAppId($appId): void
     {
         $this->appId = $appId;
     }
 
-    public function setPrivateKey($privateKey)
+    public function setPrivateKey($privateKey): void
     {
         $this->privateKey = $privateKey;
     }
 
-    public function setAlipayPublicKey($alipayPublicKey)
+    public function setAlipayPublicKey($alipayPublicKey): void
     {
         $this->alipayPublicKey = $alipayPublicKey;
     }
 
-    public function setNotifyUrl($url)
+    public function setNotifyUrl($url): void
     {
         $this->notifyUrl = $url;
     }
 
-    public function send()
+    public function send(): void
     {
-        $response = Http::get('https://openapi.alipay.com/gateway.do', $this->buildParam())->json();
-        $resKey = str_replace('.', '_', $this->method) . '_response';
-        if (!isset($response[$resKey]))
+        $response = Http::timeout(15)->get('https://openapi.alipay.com/gateway.do', $this->buildParam())->json();
+        $resKey = str_replace('.', '_', (string) $this->method) . '_response';
+        if (!isset($response[$resKey])) {
             throw new \Exception('从支付宝请求失败');
+        }
         $response = $response[$resKey];
-        if ($response['msg'] !== 'Success')
-            throw new \Exception($response['sub_msg']);
+        if (($response['msg'] ?? '') !== 'Success') {
+            throw new \Exception($response['sub_msg'] ?? $response['msg'] ?? '支付宝返回错误');
+        }
         $this->response = $response;
     }
 
     public function getQrCodeUrl()
     {
         $response = $this->response;
-        if (!isset($response['qr_code']))
+        if (!isset($response['qr_code'])) {
             throw new \Exception('获取付款二维码失败');
+        }
         return $response['qr_code'];
     }
 
@@ -102,68 +120,70 @@ class AlipayF2F
             'method' => $this->method,
             'charset' => 'UTF-8',
             'sign_type' => $this->signType,
-            'timestamp' => date('Y-m-d H:m:s'),
+            'timestamp' => date('Y-m-d H:i:s'),
             'biz_content' => $this->bizContent,
             'version' => '1.0',
-            '_input_charset' => 'UTF-8'
+            '_input_charset' => 'UTF-8',
         ];
-        if ($this->notifyUrl)
+        if ($this->notifyUrl) {
             $params['notify_url'] = $this->notifyUrl;
+        }
         ksort($params);
         $params['sign'] = $this->buildSign($this->buildQuery($params));
         return $params;
     }
 
-    public function buildQuery($query)
+    public function buildQuery($query): string
     {
-        if (!$query) {
+        if (!is_array($query) || empty($query)) {
             throw new \Exception('参数构造错误');
         }
-        //将要 参数 排序
         ksort($query);
 
-        //重新组装参数
-        $params = array();
+        $params = [];
         foreach ($query as $key => $value) {
-            $params[] = $key . '=' . $value;
+            if ($value === null || $value === '' || !is_scalar($value)) {
+                continue;
+            }
+            $params[] = $key . '=' . (is_float($value) ? rtrim(rtrim(sprintf('%.6F', $value), '0'), '.') : (string) $value);
         }
-        $data = implode('&', $params);
-        return $data;
+        return implode('&', $params);
+    }
+
+    private function formatPublicKey(string $key): string
+    {
+        $trimmed = trim(str_replace("\r\n", "\n", $key));
+        if (str_contains($trimmed, 'BEGIN PUBLIC KEY')) {
+            return $trimmed;
+        }
+        $stripped = preg_replace('/\s+/', '', $trimmed) ?? '';
+        return "-----BEGIN PUBLIC KEY-----\n" . wordwrap($stripped, 64, "\n", true) . "\n-----END PUBLIC KEY-----";
+    }
+
+    private function formatPrivateKey(string $key): string
+    {
+        $trimmed = trim(str_replace("\r\n", "\n", $key));
+        if (str_contains($trimmed, 'BEGIN RSA PRIVATE KEY') || str_contains($trimmed, 'BEGIN PRIVATE KEY')) {
+            return $trimmed;
+        }
+        $stripped = preg_replace('/\s+/', '', $trimmed) ?? '';
+        return "-----BEGIN RSA PRIVATE KEY-----\n" . wordwrap($stripped, 64, "\n", true) . "\n-----END RSA PRIVATE KEY-----";
     }
 
     private function buildSign(string $signData): string
     {
-        $privateKey = $this->privateKey;
-        $p_key = array();
-        //如果私钥是 1行
-        if (!stripos($privateKey, "\n")) {
-            $i = 0;
-            while ($key_str = substr($privateKey, $i * 64, 64)) {
-                $p_key[] = $key_str;
-                $i++;
-            }
+        $pem = $this->formatPrivateKey((string) $this->privateKey);
+        $privateId = openssl_pkey_get_private($pem, '');
+        if ($privateId === false) {
+            throw new \Exception('支付宝应用私钥格式无效');
         }
-        $privateKey = "-----BEGIN RSA PRIVATE KEY-----\n" . implode("\n", $p_key);
-        $privateKey = $privateKey . "\n-----END RSA PRIVATE KEY-----";
 
-        //私钥
-        $privateId = openssl_pkey_get_private($privateKey, '');
-
-        // 签名
         $signature = '';
-
-        if ("RSA2" == $this->signType) {
-
-            openssl_sign($signData, $signature, $privateId, OPENSSL_ALGO_SHA256);
-        } else {
-
-            openssl_sign($signData, $signature, $privateId, OPENSSL_ALGO_SHA1);
+        $algo = $this->signType === 'RSA2' ? OPENSSL_ALGO_SHA256 : OPENSSL_ALGO_SHA1;
+        if (!openssl_sign($signData, $signature, $privateId, $algo)) {
+            throw new \Exception('支付宝请求签名失败');
         }
 
-        openssl_free_key($privateId);
-
-        //加密后的内容通常含有特殊字符，需要编码转换下
-        $signature = base64_encode($signature);
-        return $signature;
+        return base64_encode($signature);
     }
 }

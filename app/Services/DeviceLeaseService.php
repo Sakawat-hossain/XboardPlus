@@ -55,6 +55,9 @@ LUA;
         if (!in_array($operation,['claim','renew','release'],true) || !preg_match('/\A[a-f0-9]{32}\z/',$leaseId)) return false;
         $limit=0;
         if ($operation !== 'release') {
+            if (DeviceSync::isHiddenRelayParent($node)) {
+                return true;
+            }
             $user ??= User::find($userId);
             $groups=array_map('strval',$node->group_ids ?? []);
             if (!$node->enabled || !$user || !$user->isAvailable() || !in_array((string)$user->group_id,$groups,true)) return false;

@@ -8,10 +8,10 @@
   <script>
     window.settings = {
       base_url: "/",
-      title: "{{ $title }}",
-      version: "{{ $version }}",
-      logo: "{{ $logo }}",
-      secure_path: "{{ $secure_path }}",
+      title: @js($title),
+      version: @js($version),
+      logo: @js($logo),
+      secure_path: @js($secure_path),
     };
   </script>
   @php

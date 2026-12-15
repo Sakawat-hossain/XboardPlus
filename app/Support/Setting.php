@@ -6,10 +6,13 @@ use App\Models\Setting as SettingModel;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Contracts\Cache\Repository;
+use Illuminate\Support\Facades\Log;
 
 class Setting
 {
     const CACHE_KEY = 'admin_settings';
+
+    private static float $lastCacheWarningAt = 0.0;
 
     private Repository $cache;
     private ?array $loadedSettings = null; // 请求内缓存
@@ -61,6 +64,7 @@ class Setting
      */
     public function remove(string $key): bool
     {
+        $key = strtolower($key);
         SettingModel::where('name', $key)->delete();
         $this->flush();
         return true;
@@ -111,6 +115,7 @@ class Setting
             return;
         }
 
+        $settings = null;
         try {
             $settings = $this->cache->rememberForever(self::CACHE_KEY, function (): array {
                 return array_change_key_case(
@@ -118,21 +123,35 @@ class Setting
                     CASE_LOWER
                 );
             });
-            
-            // 处理JSON格式的值
-            foreach ($settings as $key => $value) {
-                if (is_string($value)) {
-                    $decoded = json_decode($value, true);
-                    if (json_last_error() === JSON_ERROR_NONE) {
-                        $settings[$key] = $decoded;
-                    }
+        } catch (\Throwable $e) {
+            $now = microtime(true);
+            if (($now - self::$lastCacheWarningAt) >= 60.0) {
+                self::$lastCacheWarningAt = $now;
+                Log::warning('Settings cache read failed; falling back to database', [
+                    'error' => $e->getMessage(),
+                ]);
+            }
+            try {
+                $settings = array_change_key_case(
+                    SettingModel::pluck('value', 'name')->toArray(),
+                    CASE_LOWER
+                );
+            } catch (\Throwable) {
+                $this->loadedSettings = [];
+                return;
+            }
+        }
+
+        foreach ($settings as $key => $value) {
+            if (is_string($value)) {
+                $decoded = json_decode($value, true);
+                if (json_last_error() === JSON_ERROR_NONE) {
+                    $settings[$key] = $decoded;
                 }
             }
-            
-            $this->loadedSettings = $settings;
-        } catch (\Throwable) {
-            $this->loadedSettings = [];
         }
+
+        $this->loadedSettings = $settings;
     }
 
     /**
@@ -140,7 +159,17 @@ class Setting
      */
     private function flush(): void
     {
-        $this->cache->forget(self::CACHE_KEY);
+        try {
+            $this->cache->forget(self::CACHE_KEY);
+        } catch (\Throwable $e) {
+            $now = microtime(true);
+            if (($now - self::$lastCacheWarningAt) >= 60.0) {
+                self::$lastCacheWarningAt = $now;
+                Log::warning('Settings cache flush failed', [
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
         $this->loadedSettings = null;
     }
 }

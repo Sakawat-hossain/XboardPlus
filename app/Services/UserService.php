@@ -238,18 +238,23 @@ class UserService
      */
     public function assignPlan(User $user, Plan $plan, int $validityDays): User
     {
+        $hadPermanentPlan = ($user->plan_id !== null && $user->expired_at === null);
+
         $user->plan_id = $plan->id;
         $user->group_id = $plan->group_id;
         $user->transfer_enable = $plan->transfer_enable * 1073741824;
         $user->speed_limit = $plan->speed_limit;
         $user->device_limit = $plan->device_limit;
 
-        if ($validityDays > 0) {
+        if ($hadPermanentPlan) {
+            $user->expired_at = null;
+        } elseif ($validityDays > 0) {
             $user = $this->extendSubscription($user, $validityDays);
         }
 
         $user->save();
-        return $user;
+        app(TrafficResetService::class)->performReset($user, \App\Models\TrafficResetLog::SOURCE_GIFT_CARD);
+        return $user->fresh() ?? $user;
     }
 
     /**
@@ -261,6 +266,10 @@ class UserService
      */
     public function extendSubscription(User $user, int $days): User
     {
+        if ($user->plan_id !== null && $user->expired_at === null) {
+            return $user;
+        }
+
         $currentExpired = $user->expired_at ?? time();
         $user->expired_at = max($currentExpired, time()) + ($days * 86400);
 

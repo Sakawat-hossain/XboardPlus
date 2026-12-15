@@ -22,7 +22,7 @@ class PaymentWebhookTest extends TestCase
         Http::preventStrayRequests();
         Http::fake(['payments.example.test/*' => Http::sequence()->push(['status' => 'Settled', 'currency' => 'CNY', 'amount' => '12.34', 'metadata' => ['orderId' => 'order']])->push(['status' => 'Processing'])]);
         $this->requestBody(['type' => 'InvoiceCreated', 'storeId' => 'store', 'invoiceId' => 'invoice'], 'btcpay-sig', 'sha256=');
-        $this->assertFalse($plugin->notify([]));
+        $this->assertSame(['ignored' => true], $plugin->notify([]));
         Http::assertNothingSent();
         $this->requestBody(['type' => 'InvoiceSettled', 'storeId' => 'store', 'invoiceId' => 'invoice'], 'btcpay-sig', 'sha256=');
         $this->assertSame(['trade_no' => 'order', 'callback_no' => 'invoice', 'total_amount' => 1234], $plugin->notify([]));
@@ -39,8 +39,7 @@ class PaymentWebhookTest extends TestCase
         $this->assertSame(1234, $plugin->notify([])['total_amount']);
         $event['event']['type'] = 'charge:created';
         $this->requestBody($event, 'x-cc-webhook-signature');
-        $this->expectException(\App\Exceptions\ApiException::class);
-        $plugin->notify([]);
+        $this->assertSame(['ignored' => true], $plugin->notify([]));
     }
 
     private function coinPayments(string $status = '100', string $currency = 'CNY'): object
@@ -88,7 +87,7 @@ class PaymentWebhookTest extends TestCase
         $sign=function($data){ksort($data);$data['sign']=md5(http_build_query($data).'test-secret');return $data;};
         $this->assertSame(1234,$plugin->notify($sign($data))['total_amount']);
         $data['payment_state']='pending';
-        $this->assertFalse($plugin->notify($sign($data)));
+        $this->assertSame(['ignored' => true], $plugin->notify($sign($data)));
         unset($config['mgate_notify_status_field']); $plugin->setConfig($config);
         $data['payment_state']='settled';
         $this->assertFalse($plugin->notify($sign($data)));

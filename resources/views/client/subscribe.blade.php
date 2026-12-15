@@ -283,7 +283,7 @@
       const originalText = span.textContent;
 
       btn.classList.add('copied');
-      span.textContent = '{{ __('Copied') }}';
+      span.textContent = @js(__('Copied'));
 
       setTimeout(() => {
         btn.classList.remove('copied');

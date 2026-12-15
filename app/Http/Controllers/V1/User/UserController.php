@@ -165,11 +165,27 @@ class UserController extends Controller
     public function resetSecurity(Request $request)
     {
         $user = $request->user();
-        $user->uuid = Helper::guid(true);
-        $user->token = Helper::guid();
-        if (!$user->save()) {
-            return $this->fail([400, __('Reset failed')]);
-        }
+        $telegramId = $user->telegram_id;
+        DB::transaction(function () use ($user, $telegramId) {
+            $user->uuid = Helper::guid(true);
+            $user->token = Helper::guid();
+            if ($telegramId) {
+                $user->telegram_id = null;
+            }
+            if (!$user->save()) {
+                throw new \RuntimeException(__('Reset failed'));
+            }
+            if ($telegramId) {
+                DB::afterCommit(function () use ($telegramId) {
+                    try {
+                        $tg = new \App\Services\TelegramService();
+                        $tg->sendDirectMessage((int) $telegramId, __('Your subscription link has been reset and Telegram binding has been unbound.'), 4);
+                    } catch (\Throwable $e) {
+                        \Illuminate\Support\Facades\Log::warning('Failed to notify unbound Telegram user', ['error' => $e->getMessage()]);
+                    }
+                });
+            }
+        });
         return $this->success(Helper::getSubscribeUrl($user->token));
     }
 

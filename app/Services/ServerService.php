@@ -108,7 +108,15 @@ class ServerService
                 'device_limit'
             ])
             ->get();
-        return HookManager::filter('server.users.get', $users, $node);
+        $users = HookManager::filter('server.users.get', $users, $node);
+        if (DeviceSync::isHiddenRelayParent($node)) {
+            $users = $users->map(function ($user) {
+                $copy = is_object($user) ? clone $user : (object) $user;
+                $copy->device_limit = 0;
+                return $copy;
+            });
+        }
+        return $users;
     }
 
     // 获取路由规则
@@ -147,11 +155,21 @@ class ServerService
     public static function processAlive(int $nodeId, array $alive): void
     {
         $service = app(DeviceStateService::class);
+        $node = Server::find($nodeId);
+        if ($node && DeviceSync::isHiddenRelayParent($node)) {
+            $service->clearAllNodeDevices($nodeId);
+            return;
+        }
+
+        $legacyRelayIps = DeviceSync::getLegacyRelayIps();
         $activeIds = [];
         foreach ($alive as $uid => $ips) {
             $uidInt = (int) $uid;
-            $activeIds[$uidInt] = true;
-            $service->setDevices($uidInt, $nodeId, (array) $ips);
+            $filteredIps = DeviceSync::filterNonRelayIps((array) $ips, $legacyRelayIps);
+            if (!empty($filteredIps)) {
+                $activeIds[$uidInt] = true;
+                $service->setDevices($uidInt, $nodeId, $filteredIps);
+            }
         }
 
         // Clear previously recorded users who disconnected from this node.

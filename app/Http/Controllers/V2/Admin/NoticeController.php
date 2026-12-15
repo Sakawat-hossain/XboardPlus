@@ -30,6 +30,12 @@ class NoticeController extends Controller
             'show',
             'popup'
         ]);
+        if (isset($data['title']) && is_string($data['title'])) {
+            $data['title'] = \App\Support\HtmlSanitizer::sanitize($data['title']);
+        }
+        if (isset($data['content']) && is_string($data['content'])) {
+            $data['content'] = \App\Support\HtmlSanitizer::sanitize($data['content']);
+        }
         if (!$request->input('id')) {
             if (!Notice::create($data)) {
                 return $this->fail([500, '保存失败']);

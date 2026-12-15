@@ -243,8 +243,8 @@ class GiftCardController extends Controller
                 'max_usage' => $request->input('max_usage', 1),
             ];
 
-            if ($request->has('expires_hours')) {
-                $options['expires_at'] = time() + ($request->input('expires_hours') * 3600);
+            if ($request->filled('expires_hours')) {
+                $options['expires_at'] = time() + ((int) $request->input('expires_hours') * 3600);
             }
 
             $batchId = GiftCardCode::batchGenerate(

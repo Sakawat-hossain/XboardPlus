@@ -4,6 +4,7 @@ namespace App\WebSocket;
 
 use App\Models\Server;
 use App\Services\DeviceStateService;
+use App\Services\DeviceSync;
 use App\Services\NodeRegistry;
 use App\Services\ServerService;
 use Illuminate\Support\Facades\Cache;
@@ -44,6 +45,11 @@ class NodeEventHandlers
     public static function handleDeviceReport(TcpConnection $conn, int $nodeId, array $data): void
     {
         $service = app(DeviceStateService::class);
+        $node = Server::find($nodeId);
+        if ($node && DeviceSync::isHiddenRelayParent($node)) {
+            $service->clearAllNodeDevices($nodeId);
+            return;
+        }
 
         if (isset($data['devices']) && is_array($data['devices'])) {
             $data = $data['devices'];
@@ -51,16 +57,20 @@ class NodeEventHandlers
 
         // Get old data
         $oldDevices = $service->getNodeDevices($nodeId);
+        $legacyRelayIps = DeviceSync::getLegacyRelayIps();
 
-        // Calculate diff
-        $removedUsers = array_diff_key($oldDevices, $data);
         $newDevices = [];
-
         foreach ($data as $userId => $ips) {
             if (is_numeric($userId) && is_array($ips)) {
-                $newDevices[(int) $userId] = $ips;
+                $filtered = DeviceSync::filterNonRelayIps($ips, $legacyRelayIps);
+                if (!empty($filtered)) {
+                    $newDevices[(int) $userId] = $filtered;
+                }
             }
         }
+
+        // Calculate diff
+        $removedUsers = array_diff_key($oldDevices, $newDevices);
 
         // Handle removed users
         foreach ($removedUsers as $userId => $ips) {
@@ -85,13 +95,15 @@ class NodeEventHandlers
     public static function handleDeviceRequest(TcpConnection $conn, int $nodeId, array $data = []): void
     {
         $node = Server::find($nodeId);
-        if (!$node) return;
+        if (!$node || DeviceSync::isHiddenRelayParent($node)) {
+            return;
+        }
 
         $users = ServerService::getAvailableUsers($node);
         $userIds = $users->pluck('id')->toArray();
 
         $service = app(DeviceStateService::class);
-        $devices = $service->getUsersDevices($userIds);
+        $devices = self::stripLegacyRelayIpsFromDeviceMap($service->getUsersDevices($userIds));
 
         NodeRegistry::send($nodeId, 'sync.devices', [
             'users' => $devices,
@@ -106,17 +118,36 @@ class NodeEventHandlers
     public static function pushDeviceStateToNode(int $nodeId, DeviceStateService $service): void
     {
         $node = Server::find($nodeId);
-        if (!$node) return;
+        if (!$node || DeviceSync::isHiddenRelayParent($node)) {
+            return;
+        }
 
         $users = ServerService::getAvailableUsers($node);
         $userIds = $users->pluck('id')->toArray();
-        $devices = $service->getUsersDevices($userIds);
+        $devices = self::stripLegacyRelayIpsFromDeviceMap($service->getUsersDevices($userIds));
 
         NodeRegistry::send($nodeId, 'sync.devices', [
             'users' => $devices
         ]);
 
         Log::debug("[WS] Pushed device state to node#{$nodeId}: " . count($devices) . " users");
+    }
+
+    private static function stripLegacyRelayIpsFromDeviceMap(array $devices): array
+    {
+        $legacyRelayIps = DeviceSync::getLegacyRelayIps();
+        if (empty($legacyRelayIps) || empty($devices)) {
+            return $devices;
+        }
+        foreach ($devices as $uid => $ips) {
+            $filtered = DeviceSync::filterNonRelayIps((array) $ips, $legacyRelayIps);
+            if (empty($filtered)) {
+                unset($devices[$uid]);
+            } else {
+                $devices[$uid] = $filtered;
+            }
+        }
+        return $devices;
     }
 
     /**

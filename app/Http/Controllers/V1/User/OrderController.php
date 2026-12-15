@@ -119,7 +119,7 @@ class OrderController extends Controller
     {
         $data = $request->validate([
             'trade_no' => 'required|string|max:36',
-            'method' => 'nullable|integer|min:1',
+            'method' => 'nullable|integer|min:0',
             'token' => 'nullable|string|max:4096',
         ]);
         $result = app(\App\Services\OrderCheckoutService::class)->checkout(

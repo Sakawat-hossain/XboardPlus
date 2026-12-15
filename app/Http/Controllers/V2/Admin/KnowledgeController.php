@@ -34,6 +34,12 @@ class KnowledgeController extends Controller
     public function save(KnowledgeSave $request)
     {
         $params = $request->validated();
+        if (isset($params['title']) && is_string($params['title'])) {
+            $params['title'] = \App\Support\HtmlSanitizer::sanitize($params['title']);
+        }
+        if (isset($params['body']) && is_string($params['body'])) {
+            $params['body'] = \App\Support\HtmlSanitizer::sanitize($params['body']);
+        }
 
         if (!$request->input('id')) {
             if (!Knowledge::create($params)) {

@@ -2,9 +2,10 @@
 
 namespace Plugin\AlipayF2f;
 
-use App\Services\Plugin\AbstractPlugin;
 use App\Contracts\PaymentInterface;
 use App\Exceptions\ApiException;
+use App\Services\Plugin\AbstractPlugin;
+use App\Support\PaymentAmount;
 use Illuminate\Support\Facades\Log;
 use Plugin\AlipayF2f\library\AlipayF2F;
 
@@ -59,21 +60,21 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         try {
             $gateway = new AlipayF2F();
             $gateway->setMethod('alipay.trade.precreate');
-            $gateway->setAppId($this->getConfig('app_id'));
-            $gateway->setPrivateKey($this->getConfig('private_key'));
-            $gateway->setAlipayPublicKey($this->getConfig('public_key'));
-            $gateway->setNotifyUrl($order['notify_url']);
+            $gateway->setAppId((string) $this->getConfig('app_id', ''));
+            $gateway->setPrivateKey((string) $this->getConfig('private_key', ''));
+            $gateway->setAlipayPublicKey((string) $this->getConfig('public_key', ''));
+            $gateway->setNotifyUrl((string) $order['notify_url']);
             $gateway->setBizContent([
-                'subject' => $this->getConfig('product_name') ?? (admin_setting('app_name', 'XBoard') . ' - 订阅'),
+                'subject' => $this->getConfig('product_name') ?: (admin_setting('app_name', 'XboardPlus') . ' - 订阅'),
                 'out_trade_no' => $order['trade_no'],
-                'total_amount' => $order['total_amount'] / 100
+                'total_amount' => sprintf('%.2f', ((int) $order['total_amount']) / 100),
             ]);
             $gateway->send();
             return [
                 'type' => 0,
-                'data' => $gateway->getQrCodeUrl()
+                'data' => $gateway->getQrCodeUrl(),
             ];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error($e);
             throw new ApiException($e->getMessage());
         }
@@ -81,25 +82,36 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function notify($params): array|bool
     {
-        if (($params['trade_status'] ?? null) !== 'TRADE_SUCCESS' || ($params['app_id'] ?? null) !== $this->getConfig('app_id'))
+        if (!is_array($params)) {
             return false;
+        }
+        if ((string) ($params['app_id'] ?? '') !== (string) $this->getConfig('app_id', '')) {
+            return false;
+        }
 
         $gateway = new AlipayF2F();
-        $gateway->setAppId($this->getConfig('app_id'));
-        $gateway->setPrivateKey($this->getConfig('private_key'));
-        $gateway->setAlipayPublicKey($this->getConfig('public_key'));
+        $gateway->setAppId((string) $this->getConfig('app_id', ''));
+        $gateway->setPrivateKey((string) $this->getConfig('private_key', ''));
+        $gateway->setAlipayPublicKey((string) $this->getConfig('public_key', ''));
 
         try {
-            if ($gateway->verify($params)) {
-                return [
-                    'trade_no' => $params['out_trade_no'],
-                    'callback_no' => $params['trade_no'],
-                    'total_amount' => \App\Support\PaymentAmount::minorUnits($params['total_amount'] ?? null)
-                ];
-            } else {
+            if (!$gateway->verify($params)) {
                 return false;
             }
-        } catch (\Exception $e) {
+            if (($params['trade_status'] ?? null) !== 'TRADE_SUCCESS') {
+                return ['ignored' => true, 'custom_result' => 'success'];
+            }
+            $outTradeNo = $params['out_trade_no'] ?? null;
+            $tradeNo = $params['trade_no'] ?? null;
+            if (!is_string($outTradeNo) || $outTradeNo === '' || !is_string($tradeNo) || $tradeNo === '') {
+                return false;
+            }
+            return [
+                'trade_no' => $outTradeNo,
+                'callback_no' => $tradeNo,
+                'total_amount' => PaymentAmount::minorUnits($params['total_amount'] ?? null),
+            ];
+        } catch (\Throwable) {
             return false;
         }
     }

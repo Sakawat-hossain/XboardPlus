@@ -66,8 +66,6 @@ class PaymentService
 
     public function notify($params)
     {
-        if (!$this->config['enable'])
-            throw new ApiException('gate is not enable');
         return $this->payment->notify($params);
     }
 

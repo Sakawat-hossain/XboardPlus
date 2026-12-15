@@ -39,10 +39,14 @@ class PaymentController extends Controller
 
     public function getPaymentForm(Request $request)
     {
+        $data = $request->validate([
+            'payment' => 'required|string|max:64',
+            'id' => 'nullable|integer|min:1',
+        ]);
         try {
-            $paymentService = new PaymentService($request->input('payment'), $request->input('id'));
+            $paymentService = new PaymentService($data['payment'], $data['id'] ?? null);
             return $this->success(collect($paymentService->form()));
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return $this->fail([400, '支付方式不存在或未启用']);
         }
     }
@@ -69,16 +73,21 @@ class PaymentController extends Controller
             'payment' => 'required',
             'config' => 'required',
             'notify_domain' => 'nullable|url',
-            'handling_fee_fixed' => 'nullable|integer',
+            'handling_fee_fixed' => 'nullable|numeric|min:0',
             'handling_fee_percent' => 'nullable|numeric|between:0,100'
         ], [
             'name.required' => '显示名称不能为空',
             'payment.required' => '网关参数不能为空',
             'config.required' => '配置参数不能为空',
             'notify_domain.url' => '自定义通知域名格式有误',
-            'handling_fee_fixed.integer' => '固定手续费格式有误',
+            'handling_fee_fixed.numeric' => '固定手续费格式有误',
             'handling_fee_percent.between' => '百分比手续费范围须在0-100之间'
         ]);
+        if (array_key_exists('handling_fee_fixed', $params)) {
+            $params['handling_fee_fixed'] = $params['handling_fee_fixed'] !== null
+                ? (int) round((float) $params['handling_fee_fixed'])
+                : null;
+        }
         if ($request->input('id')) {
             $payment = Payment::find($request->input('id'));
             if (!$payment)

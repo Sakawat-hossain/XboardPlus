@@ -4,21 +4,39 @@ namespace App\Observers;
 
 use App\Models\Server;
 use App\Services\NodeSyncService;
+use Illuminate\Support\Facades\DB;
 
 class ServerObserver
 {
-    public bool $afterCommit = true;
+    /** @var \WeakMap<Server, ?int> */
+    private \WeakMap $previousMachineIds;
+
+    public function __construct()
+    {
+        $this->previousMachineIds = new \WeakMap();
+    }
+
+    public function updating(Server $server): void
+    {
+        $original = $server->getOriginal('machine_id');
+        $this->previousMachineIds[$server] = $original !== null ? (int) $original : null;
+    }
 
     public function created(Server $server): void
     {
-        $this->notifyMachineNodesChanged($server->machine_id);
+        $machineId = $server->machine_id ? (int) $server->machine_id : null;
+        DB::afterCommit(function () use ($machineId) {
+            $this->notifyMachineNodesChanged($machineId);
+        });
     }
 
     public function updated(Server $server): void
     {
-        if ($server->wasChanged('group_ids')) {
-            NodeSyncService::notifyFullSync($server->id);
-        } elseif ($server->wasChanged([
+        $oldMachineId = $this->previousMachineIds[$server] ?? ($server->getOriginal('machine_id') !== null ? (int) $server->getOriginal('machine_id') : null);
+        unset($this->previousMachineIds[$server]);
+
+        $changedGroupIds = $server->wasChanged('group_ids');
+        $changedConfig = $server->wasChanged([
             'server_port',
             'protocol_settings',
             'type',
@@ -26,21 +44,31 @@ class ServerObserver
             'custom_outbounds',
             'custom_routes',
             'cert_config',
-        ])) {
-            NodeSyncService::notifyConfigUpdated($server->id);
-        }
+        ]);
+        $changedMachineOrEnabled = $server->wasChanged(['machine_id', 'enabled']);
+        $serverId = (int) $server->id;
+        $newMachineId = $server->machine_id ? (int) $server->machine_id : null;
 
-        if ($server->wasChanged(['machine_id', 'enabled'])) {
-            $this->notifyMachineChange(
-                $server->machine_id,
-                $server->getOriginal('machine_id')
-            );
-        }
+        DB::afterCommit(function () use ($changedGroupIds, $changedConfig, $changedMachineOrEnabled, $serverId, $newMachineId, $oldMachineId) {
+            if ($changedGroupIds) {
+                NodeSyncService::notifyFullSync($serverId);
+            } elseif ($changedConfig) {
+                NodeSyncService::notifyConfigUpdated($serverId);
+            }
+
+            if ($changedMachineOrEnabled) {
+                $this->notifyMachineChange($newMachineId, $oldMachineId);
+            }
+        });
     }
 
     public function deleted(Server $server): void
     {
-        $this->notifyMachineChange(null, $server->getOriginal('machine_id') ?: $server->machine_id);
+        $rawOriginal = $server->getOriginal('machine_id') ?: $server->machine_id;
+        $machineId = $rawOriginal ? (int) $rawOriginal : null;
+        DB::afterCommit(function () use ($machineId) {
+            $this->notifyMachineChange(null, $machineId);
+        });
     }
 
     private function notifyMachineChange(?int $newMachineId, ?int $oldMachineId): void

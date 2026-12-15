@@ -114,10 +114,14 @@ class OrderService
             if ($order->surplus_order_ids) {
                 Order::whereIn('id', $order->surplus_order_ids)->update(['status' => Order::STATUS_DISCOUNTED]);
             }
-            match ((string) $order->period) {
+            $normalizedPeriod = PlanService::getPeriodKey((string) $order->period);
+            $wasExhausted = $this->user->transfer_enable > 0
+                && (($this->user->u ?? 0) + ($this->user->d ?? 0)) >= $this->user->transfer_enable;
+
+            $didReset = match ($normalizedPeriod) {
                 Plan::PERIOD_ONETIME => $this->buyByOneTime($plan),
-                Plan::PERIOD_RESET_TRAFFIC => $this->resetTrafficOrFail(),
-                default => $this->buyByPeriod($order, $plan),
+                Plan::PERIOD_RESET_TRAFFIC => $this->resetTrafficOrFailAndReturnTrue(),
+                default => $this->buyByPeriod($order, $plan, $wasExhausted),
             };
             $this->setSpeedLimit($plan->speed_limit);
             $this->setDeviceLimit($plan->device_limit);
@@ -128,7 +132,7 @@ class OrderService
                 Order::TYPE_UPGRADE => admin_setting('change_order_event_id', 0),
                 default => 0,
             };
-            if ($eventId) {
+            if ($eventId && !$didReset) {
                 $this->openEvent($eventId);
             }
             $order->status = Order::STATUS_COMPLETED;
@@ -138,6 +142,12 @@ class OrderService
         if ($opened) {
             HookManager::call('order.open.after', $this->order);
         }
+    }
+
+    private function resetTrafficOrFailAndReturnTrue(): bool
+    {
+        $this->resetTrafficOrFail();
+        return true;
     }
 
     private function resetTrafficOrFail(): void
@@ -151,7 +161,8 @@ class OrderService
     public function setOrderType(User $user)
     {
         $order = $this->order;
-        if ($order->period === Plan::PERIOD_RESET_TRAFFIC) {
+        $normalizedPeriod = PlanService::getPeriodKey((string) $order->period);
+        if ($normalizedPeriod === Plan::PERIOD_RESET_TRAFFIC) {
             $order->type = Order::TYPE_RESET_TRAFFIC;
         } else if ($user->plan_id !== NULL && $order->plan_id !== $user->plan_id && ($user->expired_at > time() || $user->expired_at === NULL)) {
             if (!(int) admin_setting('plan_change_enable', 1))
@@ -324,6 +335,11 @@ class OrderService
                 if ($order->balance_amount && !(new UserService())->addBalance($order->user_id, $order->balance_amount)) {
                     throw new \RuntimeException('Failed to refund balance.');
                 }
+                if ($order->coupon_id) {
+                    \App\Models\Coupon::whereKey($order->coupon_id)
+                        ->whereNotNull('limit_use')
+                        ->increment('limit_use');
+                }
                 $order->status = Order::STATUS_CANCELLED;
                 $order->saveOrFail();
                 return true;
@@ -346,28 +362,39 @@ class OrderService
         $this->user->device_limit = $deviceLimit;
     }
 
-    private function buyByPeriod(Order $order, Plan $plan)
+    private function buyByPeriod(Order $order, Plan $plan, bool $wasExhausted = false): bool
     {
         // change plan process
         if ((int) $order->type === Order::TYPE_UPGRADE) {
             $this->user->expired_at = time();
         }
+        $wasPermanent = $this->user->expired_at === NULL;
+        $shouldReset = $wasPermanent || (int) $order->type === Order::TYPE_NEW_PURCHASE || $wasExhausted;
+
         $this->user->transfer_enable = $plan->transfer_enable * 1073741824;
-        // 从一次性转换到循环或者新购的时候，重置流量
-        if ($this->user->expired_at === NULL || $order->type === Order::TYPE_NEW_PURCHASE)
-            $this->resetTrafficOrFail();
         $this->user->plan_id = $plan->id;
         $this->user->group_id = $plan->group_id;
         $this->user->expired_at = $this->getTime($order->period, $this->user->expired_at);
+
+        if ($shouldReset) {
+            $this->user->saveOrFail();
+            $this->user->setRelation('plan', $plan);
+            $this->resetTrafficOrFail();
+            return true;
+        }
+        return false;
     }
 
-    private function buyByOneTime(Plan $plan)
+    private function buyByOneTime(Plan $plan): bool
     {
-        $this->resetTrafficOrFail();
         $this->user->transfer_enable = $plan->transfer_enable * 1073741824;
         $this->user->plan_id = $plan->id;
         $this->user->group_id = $plan->group_id;
         $this->user->expired_at = NULL;
+        $this->user->saveOrFail();
+        $this->user->setRelation('plan', $plan);
+        $this->resetTrafficOrFail();
+        return true;
     }
 
     /**

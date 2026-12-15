@@ -59,7 +59,8 @@ require dirname(__DIR__) . '/plugins-core/Epay/Plugin.php';
 $epay=new Plugin\Epay\Plugin('epay'); $epay->setConfig(['key'=>'synthetic-key']);
 $payload=['out_trade_no'=>'synthetic-order','trade_no'=>'synthetic-gateway','money'=>'0.01','trade_status'=>'WAIT_BUYER_PAY'];
 ksort($payload); $payload['sign']=md5(stripslashes(urldecode(http_build_query($payload))).'synthetic-key'); $payload['sign_type']='MD5';
-$results['epay_unpaid_notification']=['expected'=>false,'actual'=>$epay->notify($payload)];
+$epayResult = $epay->notify($payload);
+$results['epay_unpaid_notification']=['expected'=>'ignored','actual'=>is_array($epayResult) ? (($epayResult['ignored'] ?? false) === true) : ($epayResult === false)];
 $festival=new App\Models\GiftCardTemplate(['type'=>2,'rewards'=>['plan_id'=>3,'plan_validity_days'=>30,'invite_reward_rate'=>0.2],'special_config'=>['festival_bonus'=>2,'start_time'=>time()-60,'end_time'=>time()+60]]);
 $results['festival_plan_id']=$festival->calculateActualRewards(new User);
 
@@ -99,7 +100,7 @@ $assertions = [
 'discount capped' => $results['stacked_discount']['actual_total'] === 0,
 'sales disabled' => $results['disabled_sales']['actual'] !== 'accepted',
 'gift once' => $results['gift_card_stale_redemptions']['actual_balance'] == 1000,
-'unpaid rejected' => $results['epay_unpaid_notification']['actual'] === false,
+'unpaid rejected' => $results['epay_unpaid_notification']['actual'] === true,
 'plan unchanged' => $results['festival_plan_id']['plan_id'] === 3,
 'fulfill once' => $results['stale_order_open']['actual'] === '2027-02-15',
 'case limit' => $results['login_case_limit']['mixed_case_status'] === 429,

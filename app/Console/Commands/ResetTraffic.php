@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Log;
 
 class ResetTraffic extends Command
 {
-  protected $signature = 'reset:traffic {--fix-null : 修正模式，重新计算next_reset_at为null的用户} {--force : 强制模式，重新计算所有用户的重置时间}';
+  protected $signature = 'reset:traffic {--fix-null : 修正模式，重新计算next_reset_at为null的用户} {--force : 强制模式，重新计算所有用户的重置时间} {--overdue : 小时级安全巡检，补全并重置逾期的月度用户}';
 
   protected $description = '流量重置 - 处理所有需要重置的用户';
 
@@ -24,17 +24,22 @@ class ResetTraffic extends Command
   {
     $fixNull = $this->option('fix-null');
     $force = $this->option('force');
+    $overdue = $this->option('overdue');
 
     $this->info('🚀 开始执行流量重置任务...');
 
-    if ($fixNull) {
+    if ($overdue) {
+      $this->warn('🛡️ 安全巡检模式 - 检查并修复逾期的月度重置用户');
+    } elseif ($fixNull) {
       $this->warn('🔧 修正模式 - 将重新计算next_reset_at为null的用户');
     } elseif ($force) {
       $this->warn('⚡ 强制模式 - 将重新计算所有用户的重置时间');
     }
 
     try {
-      $result = $fixNull ? $this->performFix() : ($force ? $this->performForce() : $this->performReset());
+      $result = $overdue
+        ? $this->trafficResetService->resetOverdueMonthlyUsers()
+        : ($fixNull ? $this->performFix() : ($force ? $this->performForce() : $this->performReset()));
       $this->displayResults($result, $fixNull || $force);
       return self::SUCCESS;
 
@@ -88,7 +93,9 @@ class ResetTraffic extends Command
     $this->info("📊 执行结果统计:");
     $this->info("👥 处理用户总数: {$result['total_processed']}");
     $this->info("🔄 重置用户数量: {$result['total_reset']}");
-    $this->info("⏱️  总执行时间: {$result['duration']} 秒");
+    if (isset($result['duration'])) {
+      $this->info("⏱️  总执行时间: {$result['duration']} 秒");
+    }
 
     if ($result['error_count'] > 0) {
       $this->warn("⚠️  错误数量: {$result['error_count']}");

@@ -15,10 +15,23 @@ class CouponController extends Controller
 {
     private function applyFiltersAndSorts(Request $request, $builder)
     {
-        if ($request->has('filter')) {
-            collect($request->input('filter'))->each(function ($filter) use ($builder) {
+        $allowedFilterFields = ['id', 'code', 'name', 'type', 'value', 'show', 'started_at', 'ended_at', 'created_at', 'updated_at'];
+        $allowedSortFields = ['id', 'code', 'name', 'type', 'value', 'limit_use', 'limit_use_with_user', 'show', 'started_at', 'ended_at', 'created_at', 'updated_at'];
+
+        $filters = $request->input('filter');
+        if (is_array($filters)) {
+            foreach ($filters as $filter) {
+                if (!is_array($filter) || empty($filter['id']) || !is_string($filter['id'])) {
+                    continue;
+                }
                 $key = $filter['id'];
-                $value = $filter['value'];
+                if (!in_array($key, $allowedFilterFields, true)) {
+                    continue;
+                }
+                $value = $filter['value'] ?? null;
+                if ($value === null || $value === '' || $value === []) {
+                    continue;
+                }
                 $builder->where(function ($query) use ($key, $value) {
                     if (is_array($value)) {
                         $query->whereIn($key, $value);
@@ -26,15 +39,22 @@ class CouponController extends Controller
                         $query->where($key, 'like', "%{$value}%");
                     }
                 });
-            });
+            }
         }
 
-        if ($request->has('sort')) {
-            collect($request->input('sort'))->each(function ($sort) use ($builder) {
+        $sorts = $request->input('sort');
+        if (is_array($sorts)) {
+            foreach ($sorts as $sort) {
+                if (!is_array($sort) || empty($sort['id']) || !is_string($sort['id'])) {
+                    continue;
+                }
                 $key = $sort['id'];
-                $value = $sort['desc'] ? 'DESC' : 'ASC';
-                $builder->orderBy($key, $value);
-            });
+                if (!in_array($key, $allowedSortFields, true)) {
+                    continue;
+                }
+                $direction = !empty($sort['desc']) ? 'DESC' : 'ASC';
+                $builder->orderBy($key, $direction);
+            }
         }
     }
     public function fetch(Request $request)
@@ -60,13 +80,22 @@ class CouponController extends Controller
         ]);
         try {
             DB::beginTransaction();
-            $coupon = Coupon::find($request->input('id'));
+            $coupon = Coupon::find($params['id']);
             if (!$coupon) {
-                throw new ApiException(400201, '优惠券不存在');
+                throw new ApiException('优惠券不存在', 404);
             }
-            $coupon->update($params);
+            unset($params['id']);
+            $params = array_filter($params, static fn ($v) => $v !== null);
+            if (!empty($params)) {
+                $coupon->update($params);
+            }
             DB::commit();
-        } catch (\Exception $e) {
+            return $this->success(true);
+        } catch (ApiException $e) {
+            DB::rollBack();
+            return $this->fail([$e->getCode() ?: 404, $e->getMessage()]);
+        } catch (\Throwable $e) {
+            DB::rollBack();
             \Log::error($e);
             return $this->fail([500, '保存失败']);
         }
@@ -107,9 +136,17 @@ class CouponController extends Controller
                 return $this->fail([500, '创建失败']);
             }
         } else {
+            $coupon = Coupon::find($request->input('id'));
+            if (!$coupon) {
+                return $this->fail([400202, '优惠券不存在']);
+            }
+            unset($params['id'], $params['generate_count']);
+            $params = array_filter($params, static fn ($v) => $v !== null);
             try {
-                Coupon::find($request->input('id'))->update($params);
-            } catch (\Exception $e) {
+                if (!empty($params)) {
+                    $coupon->update($params);
+                }
+            } catch (\Throwable $e) {
                 \Log::error($e);
                 return $this->fail([500, '保存失败']);
             }

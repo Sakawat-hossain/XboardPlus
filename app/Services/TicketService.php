@@ -15,6 +15,7 @@ class TicketService
 {
     public function reply($ticket, $message, $userId)
     {
+        $message = \App\Support\HtmlSanitizer::sanitize((string) $message);
         try {
             DB::beginTransaction();
             $ticketMessage = TicketMessage::create([
@@ -32,8 +33,8 @@ class TicketService
             }
             DB::commit();
             return $ticketMessage;
-        } catch (\Exception $e) {
-            DB::rollback();
+        } catch (\Throwable $e) {
+            DB::rollBack();
             return false;
         }
     }
@@ -54,6 +55,8 @@ class TicketService
 
     public function createTicket($userId, $subject, $level, $message)
     {
+        $subject = \App\Support\HtmlSanitizer::sanitize((string) $subject);
+        $message = \App\Support\HtmlSanitizer::sanitize((string) $message);
         try {
             DB::beginTransaction();
             if (Ticket::where('status', 0)->where('user_id', $userId)->lockForUpdate()->first()) {
@@ -81,7 +84,7 @@ class TicketService
             }
             DB::commit();
             return $ticket;
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
             throw $e;
         }
@@ -91,6 +94,9 @@ class TicketService
     private function sendEmailNotify(Ticket $ticket, TicketMessage $ticketMessage)
     {
         $user = User::find($ticket->user_id);
+        if (!$user) {
+            return;
+        }
         $cacheKey = 'ticket_sendEmailNotify_' . $ticket->user_id;
         if (!Cache::get($cacheKey)) {
             Cache::put($cacheKey, 1, 1800);

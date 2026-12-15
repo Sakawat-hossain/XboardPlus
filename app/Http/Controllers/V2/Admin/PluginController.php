@@ -143,7 +143,7 @@ class PluginController extends Controller
             return response()->json([
                 'message' => '插件安装成功'
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => '插件安装失败：' . $e->getMessage()
             ], 400);
@@ -172,7 +172,7 @@ class PluginController extends Controller
             return response()->json([
                 'message' => '插件卸载成功'
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => '插件卸载失败：' . $e->getMessage()
             ], 400);
@@ -192,7 +192,7 @@ class PluginController extends Controller
             return response()->json([
                 'message' => '插件升级成功'
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => '插件升级失败：' . $e->getMessage()
             ], 400);
@@ -213,7 +213,7 @@ class PluginController extends Controller
             return response()->json([
                 'message' => '插件启用成功'
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => '插件启用失败：' . $e->getMessage()
             ], 400);
@@ -229,10 +229,16 @@ class PluginController extends Controller
             'code' => 'required|string'
         ]);
 
-        $this->pluginManager->disable($request->input('code'));
-        return response()->json([
-            'message' => '插件禁用成功'
-        ]);
+        try {
+            $this->pluginManager->disable($request->input('code'));
+            return response()->json([
+                'message' => '插件禁用成功'
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => '插件禁用失败：' . $e->getMessage()
+            ], 400);
+        }
 
     }
 
@@ -250,7 +256,7 @@ class PluginController extends Controller
             return response()->json([
                 'data' => $config
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => '获取配置失败：' . $e->getMessage()
             ], 400);
@@ -276,7 +282,7 @@ class PluginController extends Controller
             return response()->json([
                 'message' => '配置更新成功'
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => '配置更新失败：' . $e->getMessage()
             ], 400);
@@ -307,7 +313,7 @@ class PluginController extends Controller
             return response()->json([
                 'message' => '插件上传成功'
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => '插件上传失败：' . $e->getMessage()
             ], 400);
@@ -337,7 +343,7 @@ class PluginController extends Controller
             return response()->json([
                 'message' => '插件删除成功'
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return response()->json([
                 'message' => '插件删除失败：' . $e->getMessage()
             ], 400);

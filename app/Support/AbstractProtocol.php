@@ -147,6 +147,9 @@ abstract class AbstractProtocol
             }
 
             $actualValue = data_get($server, $field);
+            if ($field === 'protocol_settings.network' && ($actualValue === null || $actualValue === '')) {
+                $actualValue = 'tcp';
+            }
 
             if (is_array($filterRule) && isset($filterRule['whitelist'])) {
                 $allowedValues = $filterRule['whitelist'];

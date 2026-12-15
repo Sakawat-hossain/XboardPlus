@@ -56,12 +56,13 @@ class PluginConfigService
         if (empty($defaultConfig)) {
             throw new \Exception('插件配置结构不存在');
         }
-        $values = [];
+        $values = $this->getDbConfig($pluginCode);
         foreach ($config as $key => $value) {
             if (!isset($defaultConfig[$key])) {
                 continue;
             }
-            $values[$key] = $value;
+            $type = $defaultConfig[$key]['type'] ?? 'string';
+            $values[$key] = self::castValueByType((string) $type, $value);
         }
         Plugin::query()
             ->where('code', $pluginCode)
@@ -70,7 +71,22 @@ class PluginConfigService
                 'updated_at' => now()
             ]);
 
+        \Illuminate\Support\Facades\Cache::forget("plugin:config:{$pluginCode}");
+        if (isset($this->pluginManager)) {
+            $this->pluginManager->clearPluginInstanceConfig($pluginCode);
+        }
+
         return true;
+    }
+
+    public static function castValueByType(string $type, mixed $value): mixed
+    {
+        return match ($type) {
+            'boolean', 'bool' => filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? (bool) $value,
+            'integer', 'int' => is_numeric($value) ? (int) $value : 0,
+            'json', 'array' => is_string($value) ? (json_decode($value, true) ?? $value) : $value,
+            default => $value,
+        };
     }
 
     /**

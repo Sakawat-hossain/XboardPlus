@@ -2,15 +2,16 @@
 
 namespace Plugin\Coinbase;
 
-use App\Services\Plugin\AbstractPlugin;
 use App\Contracts\PaymentInterface;
 use App\Exceptions\ApiException;
+use App\Services\Plugin\AbstractPlugin;
+use App\Support\PaymentAmount;
 
 class Plugin extends AbstractPlugin implements PaymentInterface
 {
     public function boot(): void
     {
-        $this->filter('available_payment_methods', function($methods) {
+        $this->filter('available_payment_methods', function ($methods) {
             if ($this->getConfig('enabled', true)) {
                 $methods['Coinbase'] = [
                     'name' => $this->getConfig('display_name', 'Coinbase'),
@@ -54,92 +55,91 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             'description' => '订单号 ' . $order['trade_no'],
             'pricing_type' => 'fixed_price',
             'local_price' => [
-                'amount' => sprintf('%.2f', $order['total_amount'] / 100),
+                'amount' => sprintf('%.2f', ((int) $order['total_amount']) / 100),
                 'currency' => 'CNY'
             ],
             'metadata' => [
-                "outTradeNo" => $order['trade_no'],
+                'outTradeNo' => $order['trade_no'],
             ],
         ];
 
-        $params_string = http_build_query($params);
-        $ret_raw = $this->curlPost($this->getConfig('coinbase_url'), $params_string);
-        $ret = @json_decode($ret_raw, true);
+        $retRaw = $this->curlPost((string) $this->getConfig('coinbase_url', ''), json_encode($params));
+        $ret = json_decode((string) $retRaw, true);
 
         if (empty($ret['data']['hosted_url'])) {
-            throw new ApiException("error!");
+            throw new ApiException('error!');
         }
-        
+
         return [
             'type' => 1,
             'data' => $ret['data']['hosted_url'],
         ];
     }
 
-    public function notify($params): array
+    public function notify($params): array|bool
     {
         $payload = request()->getContent();
-        $json_param = json_decode($payload, true);
+        $secret = (string) $this->getConfig('coinbase_webhook_key', '');
+        $signatureHeader = strtolower((string) request()->header('X-Cc-Webhook-Signature', ''));
+        if ($secret === '') {
+            throw new ApiException('Webhook key is not configured', 400);
+        }
 
-        $headerName = 'X-Cc-Webhook-Signature';
-        $signatureHeader = (string) request()->header($headerName, '');
-        $computedSignature = \hash_hmac('sha256', $payload, $this->getConfig('coinbase_webhook_key'));
-
-        if (!$this->hashEqual($signatureHeader, $computedSignature)) {
+        $computedSignature = hash_hmac('sha256', $payload, $secret);
+        if (!hash_equals($computedSignature, $signatureHeader)) {
             throw new ApiException('HMAC signature does not match', 400);
         }
 
-        if (empty($this->getConfig('coinbase_webhook_key')) || ($json_param['event']['type'] ?? null) !== 'charge:confirmed') {
-            throw new ApiException('Charge is not confirmed', 400);
+        $jsonParam = json_decode($payload, true);
+        if (!is_array($jsonParam)) {
+            return false;
         }
-        $price = $json_param['event']['data']['pricing']['local'] ?? [];
-        if (($price['currency'] ?? null) !== 'CNY' || !is_numeric($price['amount'] ?? null)) {
+        if (($jsonParam['event']['type'] ?? null) !== 'charge:confirmed') {
+            return ['ignored' => true, 'custom_result' => 'success'];
+        }
+
+        $price = $jsonParam['event']['data']['pricing']['local'] ?? [];
+        if (($price['currency'] ?? null) !== 'CNY' || !is_scalar($price['amount'] ?? null)) {
             throw new ApiException('Invalid charge currency or amount', 400);
         }
-        $out_trade_no = $json_param['event']['data']['metadata']['outTradeNo'];
-        $pay_trade_no = $json_param['event']['id'];
-        
+
+        $outTradeNo = $jsonParam['event']['data']['metadata']['outTradeNo'] ?? null;
+        $payTradeNo = $jsonParam['event']['id'] ?? null;
+        if (!is_string($outTradeNo) || $outTradeNo === '' || !is_string($payTradeNo) || $payTradeNo === '') {
+            return false;
+        }
+
         return [
-            'trade_no' => $out_trade_no,
-            'callback_no' => $pay_trade_no,
-            'total_amount' => (int) round((float) $price['amount'] * 100),
+            'trade_no' => $outTradeNo,
+            'callback_no' => $payTradeNo,
+            'total_amount' => PaymentAmount::minorUnits($price['amount']),
         ];
     }
 
-    private function curlPost($url, $params = false)
+    private function curlPost(string $url, string $body): string
     {
         $ch = curl_init();
-        curl_setopt($ch, CURLOPT_URL, $url);
-        curl_setopt($ch, CURLOPT_HEADER, false);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 300);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, $params);
-        curl_setopt(
-            $ch,
-            CURLOPT_HTTPHEADER,
-            array('X-CC-Api-Key:' . $this->getConfig('coinbase_api_key'), 'X-CC-Version: 2018-03-22')
-        );
-        $result = curl_exec($ch);
-        curl_close($ch);
-        return $result;
-    }
-
-    private function hashEqual($str1, $str2)
-    {
-        if (function_exists('hash_equals')) {
-            return \hash_equals($str1, $str2);
-        }
-
-        if (strlen($str1) != strlen($str2)) {
-            return false;
-        } else {
-            $res = $str1 ^ $str2;
-            $ret = 0;
-
-            for ($i = strlen($res) - 1; $i >= 0; $i--) {
-                $ret |= ord($res[$i]);
+        try {
+            curl_setopt($ch, CURLOPT_URL, $url);
+            curl_setopt($ch, CURLOPT_HEADER, false);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, 1);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 20);
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+            curl_setopt($ch, CURLOPT_HTTPHEADER, [
+                'X-CC-Api-Key: ' . $this->getConfig('coinbase_api_key'),
+                'X-CC-Version: 2018-03-22',
+                'Content-Type: application/json',
+            ]);
+            $result = curl_exec($ch);
+            if ($result === false) {
+                throw new ApiException('Payment gateway request failed: ' . curl_error($ch));
             }
-            return !$ret;
+            return (string) $result;
+        } finally {
+            curl_close($ch);
         }
     }
-} 
+}

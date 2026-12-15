@@ -72,7 +72,7 @@ class NodeSyncService
                             'id' => $user->id,
                             'uuid' => $user->uuid,
                             'speed_limit' => $user->speed_limit,
-                            'device_limit' => $user->device_limit,
+                            'device_limit' => DeviceSync::isHiddenRelayParent($server) ? 0 : $user->device_limit,
                         ]
                     ],
                 ]);

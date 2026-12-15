@@ -12,10 +12,21 @@ class TicketController extends Controller
 {
     private function applyFiltersAndSorts(Request $request, $builder)
     {
-        if ($request->has('filter')) {
-            collect($request->input('filter'))->each(function ($filter) use ($builder) {
+        $allowedFields = ['id', 'user_id', 'subject', 'level', 'status', 'reply_status', 'last_reply_user_id', 'created_at', 'updated_at'];
+        $filters = $request->input('filter');
+        if (is_array($filters)) {
+            foreach ($filters as $filter) {
+                if (!is_array($filter) || empty($filter['id']) || !is_string($filter['id'])) {
+                    continue;
+                }
                 $key = $filter['id'];
-                $value = $filter['value'];
+                if (!in_array($key, $allowedFields, true)) {
+                    continue;
+                }
+                $value = $filter['value'] ?? null;
+                if ($value === null || $value === '' || $value === []) {
+                    continue;
+                }
                 $builder->where(function ($query) use ($key, $value) {
                     if (is_array($value)) {
                         $query->whereIn($key, $value);
@@ -23,15 +34,22 @@ class TicketController extends Controller
                         $query->where($key, 'like', "%{$value}%");
                     }
                 });
-            });
+            }
         }
 
-        if ($request->has('sort')) {
-            collect($request->input('sort'))->each(function ($sort) use ($builder) {
+        $sorts = $request->input('sort');
+        if (is_array($sorts)) {
+            foreach ($sorts as $sort) {
+                if (!is_array($sort) || empty($sort['id']) || !is_string($sort['id'])) {
+                    continue;
+                }
                 $key = $sort['id'];
-                $value = $sort['desc'] ? 'DESC' : 'ASC';
-                $builder->orderBy($key, $value);
-            });
+                if (!in_array($key, $allowedFields, true)) {
+                    continue;
+                }
+                $direction = !empty($sort['desc']) ? 'DESC' : 'ASC';
+                $builder->orderBy($key, $direction);
+            }
         }
     }
     public function fetch(Request $request)
@@ -70,13 +88,13 @@ class TicketController extends Controller
     private function fetchTickets(Request $request)
     {
         $ticketModel = Ticket::with('user')
-            ->when($request->has('status'), function ($query) use ($request) {
+            ->when($request->filled('status'), function ($query) use ($request) {
                 $query->where('status', $request->input('status'));
             })
-            ->when($request->has('reply_status'), function ($query) use ($request) {
+            ->when($request->filled('reply_status') && is_array($request->input('reply_status')), function ($query) use ($request) {
                 $query->whereIn('reply_status', $request->input('reply_status'));
             })
-            ->when($request->has('email'), function ($query) use ($request) {
+            ->when($request->filled('email'), function ($query) use ($request) {
                 $query->whereHas('user', function ($q) use ($request) {
                     $q->where('email', $request->input('email'));
                 });
@@ -115,7 +133,7 @@ class TicketController extends Controller
         $ticketService = new TicketService();
         $ticketService->replyByAdmin(
             $request->input('id'),
-            $request->input('message'),
+            \App\Support\HtmlSanitizer::sanitize((string) $request->input('message')),
             $request->user()->id
         );
         return $this->success(true);

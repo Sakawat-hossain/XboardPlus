@@ -13,13 +13,18 @@ use Illuminate\Http\Request;
 class TelegramController extends Controller
 {
     protected ?object $msg = null;
-    protected TelegramService $telegramService;
+    protected ?TelegramService $telegramService = null;
     protected UserService $userService;
 
-    public function __construct(TelegramService $telegramService, UserService $userService)
+    public function __construct(UserService $userService, ?TelegramService $telegramService = null)
     {
         $this->telegramService = $telegramService;
         $this->userService = $userService;
+    }
+
+    protected function telegram(): TelegramService
+    {
+        return $this->telegramService ??= app(TelegramService::class);
     }
 
     public function webhook(Request $request): void
@@ -49,9 +54,9 @@ class TelegramController extends Controller
                 HookManager::call('telegram.message.unhandled', [$msg]);
             }
             HookManager::call('telegram.message.after', [$msg]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             HookManager::call('telegram.message.error', [$msg, $e]);
-            $this->telegramService->sendMessage($msg->chat_id, $e->getMessage());
+            $this->telegram()->sendMessage($msg->chat_id, $e->getMessage());
         }
     }
 
@@ -69,7 +74,7 @@ class TelegramController extends Controller
 
     private function getBotName(): string
     {
-        $response = $this->telegramService->getMe();
+        $response = $this->telegram()->getMe();
         return $response->result->username;
     }
 

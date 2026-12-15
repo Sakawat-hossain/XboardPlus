@@ -21,6 +21,14 @@ class TelegramController extends Controller
 
     public function unbind(Request $request)
     {
-        $user = User::where('user_id', $request->user()->id)->first();
+        $user = User::whereKey($request->user()->id)->first();
+        if (!$user) {
+            return $this->fail([404, __('User does not exist')]);
+        }
+        $user->telegram_id = null;
+        if (!$user->save()) {
+            return $this->fail([400, __('Unbind failed')]);
+        }
+        return $this->success(true);
     }
 }

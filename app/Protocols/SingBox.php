@@ -327,6 +327,11 @@ class SingBox extends AbstractProtocol
             $this->upgradeSpecialOutboundsToActions();
         }
 
+        // >= 1.11.0: remove deprecated inbound sniff fields and prepend route sniff action
+        if (version_compare($coreVersion, '1.11.0', '>=')) {
+            $this->stripDeprecatedInboundSniffAndEnsureRouteAction();
+        }
+
         // < 1.11.0: rule action 降级为旧出站; 恢复废弃字段
         if (version_compare($coreVersion, '1.11.0', '<')) {
             $this->downgradeActionsToSpecialOutbounds();
@@ -436,6 +441,48 @@ class SingBox extends AbstractProtocol
         if ($needsDnsOutbound) {
             $this->config['outbounds'][] = ['type' => 'dns', 'tag' => 'dns-out'];
         }
+    }
+
+    /**
+     * sing-box >= 1.11.0: strip deprecated inbound sniff fields and ensure route.rules has sniff action
+     */
+    private function stripDeprecatedInboundSniffAndEnsureRouteAction(): void
+    {
+        $hadSniff = false;
+        if (isset($this->config['inbounds']) && is_array($this->config['inbounds'])) {
+            foreach ($this->config['inbounds'] as &$inbound) {
+                if (!is_array($inbound)) {
+                    continue;
+                }
+                if (
+                    !empty($inbound['sniff'])
+                    || array_key_exists('sniff_override_destination', $inbound)
+                    || array_key_exists('sniff_timeout', $inbound)
+                ) {
+                    $hadSniff = true;
+                }
+                unset($inbound['sniff'], $inbound['sniff_override_destination'], $inbound['sniff_timeout']);
+            }
+            unset($inbound);
+        }
+
+        if (!$hadSniff) {
+            return;
+        }
+
+        if (!isset($this->config['route']) || !is_array($this->config['route'])) {
+            $this->config['route'] = [];
+        }
+        $rules = isset($this->config['route']['rules']) && is_array($this->config['route']['rules'])
+            ? $this->config['route']['rules']
+            : [];
+        foreach ($rules as $rule) {
+            if (is_array($rule) && ($rule['action'] ?? null) === 'sniff') {
+                return;
+            }
+        }
+        array_unshift($rules, ['action' => 'sniff']);
+        $this->config['route']['rules'] = $rules;
     }
 
     /**

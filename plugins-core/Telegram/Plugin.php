@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Log;
 class Plugin extends AbstractPlugin
 {
   protected array $commands = [];
-  protected TelegramService $telegramService;
+  protected ?TelegramService $telegramService = null;
 
   protected array $commandConfigs = [
     '/start' => ['description' => '开始使用', 'handler' => 'handleStartCommand'],
@@ -25,9 +25,13 @@ class Plugin extends AbstractPlugin
     '/unbind' => ['description' => '解绑账号', 'handler' => 'handleUnbindCommand'],
   ];
 
+  protected function telegram(): TelegramService
+  {
+    return $this->telegramService ??= new TelegramService();
+  }
+
   public function boot(): void
   {
-    $this->telegramService = new TelegramService();
     $this->registerDefaultCommands();
 
     $this->filter('telegram.message.handle', [$this, 'handleMessage'], 10);
@@ -62,7 +66,7 @@ class Plugin extends AbstractPlugin
       Helper::escapeMarkdown($payment->name),
       $order->trade_no
     );
-    $this->telegramService->sendMessageWithAdmin($message, true);
+    $this->telegram()->sendMessageWithAdmin($message, true);
   }
 
   public function sendTicketNotify(Ticket $ticket): void
@@ -104,8 +108,8 @@ class Plugin extends AbstractPlugin
     $TGmessage .= "💸 佣金: `{$affmoney}元`\n";
     $TGmessage .= "━━━━━━━━━━━━━━━━━━━━\n";
     $TGmessage .= "📝 *主题*: `" . Helper::escapeMarkdown($ticket->subject) . "`\n";
-    $TGmessage .= "💬 *内容*: `" . Helper::escapeMarkdown($message->message) . "`";
-    $this->telegramService->sendMessageWithAdmin($TGmessage, true);
+    $TGmessage .= "💬 *内容*: `" . Helper::escapeMarkdown((string) ($message?->message ?? '')) . "`";
+    $this->telegram()->sendMessageWithAdmin($TGmessage, true);
   }
 
   protected function registerDefaultCommands(): void
@@ -132,7 +136,7 @@ class Plugin extends AbstractPlugin
    */
   protected function sendMessage(object $msg, string $message): void
   {
-    $this->telegramService->sendMessage($msg->chat_id, $message, 'markdown');
+    $this->telegram()->sendMessage($msg->chat_id, $message, 'markdown');
   }
 
   /**
@@ -157,6 +161,10 @@ class Plugin extends AbstractPlugin
       $this->sendMessage($msg, '请先绑定账号');
       return null;
     }
+    if ($user->banned) {
+      $this->sendMessage($msg, '账号已被封禁');
+      return null;
+    }
     return $user;
   }
 
@@ -169,6 +177,10 @@ class Plugin extends AbstractPlugin
     $welcomeText = $welcomeTitle . "\n\n" . $botDescription . "\n\n";
 
     $user = User::where('telegram_id', $msg->chat_id)->first();
+    if ($user && $user->banned) {
+      $this->sendMessage($msg, '账号已被封禁');
+      return;
+    }
     if ($user) {
       $welcomeText .= "✅ 您已绑定账号：{$user->email}\n\n";
       $welcomeText .= $this->getConfig('start_unbind_guide', '📋 可用命令：\\n/traffic - 查看流量使用情况\\n/getlatesturl - 获取订阅链接\\n/unbind - 解绑账号');
@@ -195,7 +207,7 @@ class Plugin extends AbstractPlugin
         'reply_message' => $this->handleReplyMessage($msg),
         default => false
       };
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
       Log::error('Telegram 命令处理意外错误', [
         'command' => $msg->command ?? 'unknown',
         'chat_id' => $msg->chat_id ?? 'unknown',
@@ -205,7 +217,7 @@ class Plugin extends AbstractPlugin
       ]);
 
       if (isset($msg->chat_id)) {
-        $this->telegramService->sendMessage($msg->chat_id, '系统繁忙，请稍后重试');
+        $this->telegram()->sendMessage($msg->chat_id, '系统繁忙，请稍后重试');
       }
 
       return true;
@@ -245,7 +257,7 @@ class Plugin extends AbstractPlugin
       return;
 
     $helpText = $this->getConfig('help_text', '未知命令，请查看帮助');
-    $this->telegramService->sendMessage($msg->chat_id, $helpText);
+    $this->telegram()->sendMessage($msg->chat_id, $helpText);
   }
 
   public function handleError(array $data): void
@@ -282,6 +294,10 @@ class Plugin extends AbstractPlugin
     $user = User::where('token', $token)->first();
     if (!$user) {
       $this->sendMessage($msg, '用户不存在');
+      return;
+    }
+    if ($user->banned) {
+      $this->sendMessage($msg, '账号已被封禁');
       return;
     }
 
@@ -390,6 +406,10 @@ class Plugin extends AbstractPlugin
     if (!$user) {
       return;
     }
+    if (!$user->is_admin && !$user->is_staff) {
+      $this->sendMessage($msg, '无权限回复工单');
+      return;
+    }
 
     if (!isset($matches[2]) || !is_numeric($matches[2])) {
       Log::warning('Telegram 工单回复正则未匹配到工单ID', ['matches' => $matches, 'msg' => $msg]);
@@ -421,7 +441,7 @@ class Plugin extends AbstractPlugin
   {
     foreach ($this->commandConfigs as $command => $config) {
       $commands[] = [
-        'command' => $command,
+        'command' => ltrim((string) $command, '/'),
         'description' => $config['description']
       ];
     }

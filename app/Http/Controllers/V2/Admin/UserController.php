@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\V2\Admin;
 
+use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\UserGenerate;
 use App\Http\Requests\Admin\UserSendMail;
@@ -18,9 +19,9 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
-
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 class UserController extends Controller
 {
@@ -31,26 +32,51 @@ class UserController extends Controller
         $data = $request->validate(['id' => 'required|integer|exists:v2_user,id', 'invite_user_id' => 'nullable|integer|exists:v2_user,id|different:id']);
         DB::transaction(function () use ($data) {
             $user = User::lockForUpdate()->findOrFail($data['id']);
-            $next = $data['invite_user_id'] ?? null;
-            $seen = [$user->id];
-            while ($next) {
-                if (in_array($next, $seen)) throw new \InvalidArgumentException('Invitation cycle is not allowed');
-                $seen[] = $next;
-                $next = User::whereKey($next)->value('invite_user_id');
-            }
+            $this->assertNoInviteCycle($user->id, isset($data['invite_user_id']) ? (int) $data['invite_user_id'] : null);
             $user->update(['invite_user_id' => $data['invite_user_id'] ?? null]);
         });
         return $this->success(true);
     }
 
+    private function assertNoInviteCycle(int $userId, ?int $inviteUserId): void
+    {
+        if ($inviteUserId === null || $inviteUserId <= 0) {
+            return;
+        }
+        $next = $inviteUserId;
+        $seen = [$userId];
+        while ($next) {
+            if (in_array($next, $seen, true)) {
+                throw new ApiException('Invitation cycle is not allowed', 422);
+            }
+            $seen[] = $next;
+            $next = (int) (User::whereKey($next)->value('invite_user_id') ?? 0);
+        }
+    }
+
     public function resetSecret(Request $request)
     {
         $user = User::find($request->input('id'));
-        if (!$user)
+        if (!$user) {
             return $this->fail([400202, '用户不存在']);
-        $user->token = Helper::guid();
-        $user->uuid = Helper::guid(true);
-        return $this->success($user->save());
+        }
+        $oldTelegramId = $user->telegram_id;
+        $saved = DB::transaction(function () use ($user, $oldTelegramId) {
+            $user->token = Helper::guid();
+            $user->uuid = Helper::guid(true);
+            $user->telegram_id = null;
+            $ok = $user->save();
+            if ($oldTelegramId) {
+                DB::afterCommit(function () use ($user, $oldTelegramId) {
+                    try {
+                        \App\Services\Plugin\HookManager::call('user.telegram.unbind.after', [$user, $oldTelegramId]);
+                    } catch (\Throwable) {
+                    }
+                });
+            }
+            return $ok;
+        });
+        return $this->success($saved);
     }
 
     // Apply filters and sorts to the query builder.
@@ -60,17 +86,46 @@ class UserController extends Controller
         $this->applySorting($request, $builder);
     }
 
+    private function allowedUserFields(): array
+    {
+        $fields = [
+            'id', 'email', 'uuid', 'token', 'plan_id', 'group_id', 'group_ids',
+            'invite_user_id', 'banned', 'is_admin', 'is_staff', 'balance',
+            'commission_balance', 'transfer_enable', 'u', 'd', 'total_used',
+            'expired_at', 'created_at', 'updated_at', 'remarks', 'device_limit',
+            'speed_limit', 'online_count', 'last_online_at', 'last_login_at',
+            'telegram_id', 'discount', 'commission_rate', 'commission_type',
+        ];
+        if (Schema::hasColumn((new User())->getTable(), 'phone')) {
+            $fields[] = 'phone';
+        }
+        return $fields;
+    }
+
     // Apply filters to the query builder.
     private function applyFilters(Request $request, Builder|QueryBuilder $builder): void
     {
-        if (!$request->has('filter')) {
+        $filters = $request->input('filter');
+        if (!is_array($filters) || empty($filters)) {
             return;
         }
 
-        collect($request->input('filter'))->each(function ($filter) use ($builder) {
+        $allowedFields = $this->allowedUserFields();
+        $allowedRelations = ['plan.name', 'invite_user.email', 'group.name'];
+
+        foreach ($filters as $filter) {
+            if (!is_array($filter) || empty($filter['id']) || !is_string($filter['id'])) {
+                continue;
+            }
             $field = $filter['id'];
-            $value = $filter['value'];
-            $logic = strtolower($filter['logic'] ?? 'and');
+            if (!in_array($field, $allowedFields, true) && !in_array($field, $allowedRelations, true)) {
+                continue;
+            }
+            $value = $filter['value'] ?? null;
+            if ($value === null || $value === '' || $value === []) {
+                continue;
+            }
+            $logic = strtolower((string) ($filter['logic'] ?? 'and'));
 
             if ($logic === 'or') {
                 $builder->orWhere(function ($query) use ($field, $value) {
@@ -81,7 +136,7 @@ class UserController extends Controller
                     $this->buildFilterQuery($query, $field, $value);
                 });
             }
-        });
+        }
     }
 
     // Build one filter query condition.
@@ -139,15 +194,23 @@ class UserController extends Controller
     // Apply sorting rules to the query builder.
     private function applySorting(Request $request, Builder|QueryBuilder $builder): void
     {
-        if (!$request->has('sort')) {
+        $sorts = $request->input('sort');
+        if (!is_array($sorts) || empty($sorts)) {
             return;
         }
 
-        collect($request->input('sort'))->each(function ($sort) use ($builder) {
+        $allowedFields = array_diff($this->allowedUserFields(), ['group_ids']);
+        foreach ($sorts as $sort) {
+            if (!is_array($sort) || empty($sort['id']) || !is_string($sort['id'])) {
+                continue;
+            }
             $field = $sort['id'];
-            $direction = $sort['desc'] ? 'DESC' : 'ASC';
+            if (!in_array($field, $allowedFields, true)) {
+                continue;
+            }
+            $direction = !empty($sort['desc']) ? 'DESC' : 'ASC';
             $builder->orderBy($field, $direction);
-        });
+        }
     }
 
     // Resolve bulk operation scope and normalize user_ids.
@@ -249,18 +312,31 @@ class UserController extends Controller
             unset($params['password']);
         }
         // 处理订阅计划
-        if (isset($params['plan_id'])) {
-            $plan = Plan::find($params['plan_id']);
-            if (!$plan) {
-                return $this->fail([400202, '订阅计划不存在']);
+        if (array_key_exists('plan_id', $params)) {
+            if ($params['plan_id'] === null || (int) $params['plan_id'] <= 0) {
+                $params['plan_id'] = null;
+                $params['group_id'] = null;
+            } else {
+                $plan = Plan::find($params['plan_id']);
+                if (!$plan) {
+                    return $this->fail([400202, '订阅计划不存在']);
+                }
+                $params['group_id'] = $plan->group_id;
             }
-            $params['group_id'] = $plan->group_id;
         }
-        // 处理邀请用户
-        if ($request->input('invite_user_email') && $inviteUser = User::byEmail($request->input('invite_user_email'))->first()) {
-            $params['invite_user_id'] = $inviteUser->id;
-        } else {
-            $params['invite_user_id'] = null;
+        // 处理邀请用户（仅在显式提交 invite_user_email 时修改，未提交则保留现有 invite_user_id）
+        if ($request->exists('invite_user_email')) {
+            $inviteEmail = trim((string) $request->input('invite_user_email', ''));
+            if ($inviteEmail === '') {
+                $params['invite_user_id'] = null;
+            } else {
+                $inviteUser = User::byEmail($inviteEmail)->first();
+                if (!$inviteUser) {
+                    return $this->fail([400202, '邀请用户不存在']);
+                }
+                $this->assertNoInviteCycle($user->id, $inviteUser->id);
+                $params['invite_user_id'] = $inviteUser->id;
+            }
         }
 
         if (isset($params['banned']) && (int) $params['banned'] === 1) {

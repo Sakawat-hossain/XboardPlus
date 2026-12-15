@@ -423,4 +423,114 @@ class TrafficResetService
 
     return $this->performReset($user, TrafficResetLog::SOURCE_MANUAL);
   }
+
+  /**
+   * Safety sweep for users whose monthly reset was missed or lacked next_reset_at.
+   */
+  public function resetOverdueMonthlyUsers(): array
+  {
+    $nowTs = time();
+    $tz = config('app.timezone');
+    $now = Carbon::createFromTimestamp($nowTs, $tz);
+    $systemMethod = (int) admin_setting('reset_traffic_method', Plan::RESET_TRAFFIC_MONTHLY);
+
+    $processed = 0;
+    $resetCount = 0;
+    $errorCount = 0;
+
+    User::query()
+      ->whereNotNull('plan_id')
+      ->where('banned', 0)
+      ->where(function ($query) use ($nowTs) {
+        $query->where('expired_at', '>', $nowTs)
+          ->orWhereNull('expired_at');
+      })
+      ->with('plan')
+      ->orderBy('id')
+      ->chunkById(500, function ($users) use ($nowTs, $now, $tz, $systemMethod, &$processed, &$resetCount, &$errorCount) {
+        foreach ($users as $user) {
+          $processed++;
+          try {
+            if (!$user->plan || $user->expired_at === null) {
+              continue;
+            }
+            $method = $user->plan->reset_traffic_method;
+            if ($method === Plan::RESET_TRAFFIC_FOLLOW_SYSTEM) {
+              $method = $systemMethod;
+            }
+            if (!in_array((int) $method, [Plan::RESET_TRAFFIC_FIRST_DAY_MONTH, Plan::RESET_TRAFFIC_MONTHLY], true)) {
+              continue;
+            }
+
+            $baselineTs = $this->resolveLastResetTimestamp($user);
+            $baseline = Carbon::createFromTimestamp($baselineTs, $tz);
+            $dueBySchedule = $user->next_reset_at !== null && (int) $user->next_reset_at <= $nowTs;
+            $dueByMonth = match ((int) $method) {
+              Plan::RESET_TRAFFIC_FIRST_DAY_MONTH => $baseline->lt($now->copy()->startOfMonth()),
+              Plan::RESET_TRAFFIC_MONTHLY => $baseline->copy()->addMonthNoOverflow()->timestamp <= $nowTs,
+              default => false,
+            };
+
+            if ($dueBySchedule || $dueByMonth) {
+              if ($this->performReset($user, TrafficResetLog::SOURCE_CRON)) {
+                $resetCount++;
+              }
+            } elseif ($user->next_reset_at === null) {
+              $this->setInitialResetTime($user);
+            }
+          } catch (\Throwable $e) {
+            $errorCount++;
+            Log::error('Overdue monthly reset sweep failed for user', [
+              'user_id' => $user->id,
+              'error' => $e->getMessage(),
+            ]);
+          }
+        }
+      });
+
+    return [
+      'total_processed' => $processed,
+      'total_reset' => $resetCount,
+      'error_count' => $errorCount,
+    ];
+  }
+
+  /**
+   * Resolve last reset baseline timestamp:
+   * last_reset_at -> traffic_reset_logs -> latest completed order / next_reset_at -> created_at.
+   */
+  public function resolveLastResetTimestamp(User $user): int
+  {
+    if (!empty($user->last_reset_at)) {
+      return (int) $user->last_reset_at;
+    }
+
+    $logTime = TrafficResetLog::query()
+      ->where('user_id', $user->id)
+      ->orderByDesc('reset_time')
+      ->value('reset_time');
+    if ($logTime !== null) {
+      return $logTime instanceof Carbon ? $logTime->timestamp : Carbon::parse($logTime)->timestamp;
+    }
+
+    $latestOrder = \App\Models\Order::query()
+      ->where('user_id', $user->id)
+      ->where('status', \App\Models\Order::STATUS_COMPLETED)
+      ->orderByDesc('id')
+      ->first(['paid_at', 'updated_at', 'created_at']);
+    if ($latestOrder) {
+      $orderTs = (int) ($latestOrder->paid_at ?: $latestOrder->updated_at ?: $latestOrder->created_at ?: 0);
+      if ($orderTs > 0) {
+        return $orderTs;
+      }
+    }
+
+    if (!empty($user->next_reset_at)) {
+      return Carbon::createFromTimestamp((int) $user->next_reset_at, config('app.timezone'))
+        ->subMonthNoOverflow()
+        ->timestamp;
+    }
+
+    return (int) ($user->created_at ?: time());
+  }
 }

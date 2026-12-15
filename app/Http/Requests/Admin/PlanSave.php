@@ -97,22 +97,23 @@ class PlanSave extends FormRequest
      */
     protected function passedValidation(): void
     {
-        // 清理和格式化价格数据
-        $prices = $this->input('prices', []);
+        if (!$this->has('prices') || !is_array($this->input('prices'))) {
+            return;
+        }
+
+        // Clean and normalize prices when explicitly provided.
+        $prices = $this->input('prices');
         $cleanedPrices = [];
 
         foreach ($prices as $period => $price) {
-            // 只保留有效的正数价格
             if ($price !== null && $price !== '' && is_numeric($price)) {
                 $numericPrice = (float) $price;
                 if ($numericPrice > 0) {
-                    // 转换为浮点数并保留两位小数
                     $cleanedPrices[$period] = round($numericPrice, 2);
                 }
             }
         }
 
-        // 更新请求中的价格数据
         $this->merge(['prices' => $cleanedPrices]);
     }
 

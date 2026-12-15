@@ -2,9 +2,10 @@
 
 namespace Plugin\Mgate;
 
-use App\Services\Plugin\AbstractPlugin;
 use App\Contracts\PaymentInterface;
 use App\Exceptions\ApiException;
+use App\Services\Plugin\AbstractPlugin;
+use App\Support\PaymentAmount;
 use Curl\Curl;
 
 class Plugin extends AbstractPlugin implements PaymentInterface
@@ -61,78 +62,114 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         if (!$this->getConfig('mgate_notify_status_field') || (string) $this->getConfig('mgate_notify_success_value', '') === '' || !$this->getConfig('mgate_source_currency')) {
             throw new ApiException('Configure the provider-verified MGate callback status and currency before enabling checkout');
         }
+
         $params = [
             'out_trade_no' => $order['trade_no'],
             'total_amount' => $order['total_amount'],
             'notify_url' => $order['notify_url'],
-            'return_url' => $order['return_url']
+            'return_url' => $order['return_url'],
+            'source_currency' => $this->getConfig('mgate_source_currency'),
+            'app_id' => $this->getConfig('mgate_app_id'),
         ];
 
-        if ($this->getConfig('mgate_source_currency')) {
-            $params['source_currency'] = $this->getConfig('mgate_source_currency');
-        }
-
-        $params['app_id'] = $this->getConfig('mgate_app_id');
         ksort($params);
-        $str = http_build_query($params) . $this->getConfig('mgate_app_secret');
-        $params['sign'] = md5($str);
+        $params['sign'] = md5(http_build_query($params) . (string) $this->getConfig('mgate_app_secret', ''));
 
         $curl = new Curl();
-        $curl->setUserAgent('MGate');
-        $curl->setOpt(CURLOPT_SSL_VERIFYPEER, true);
-        $curl->setOpt(CURLOPT_SSL_VERIFYHOST, 2);
-        $curl->setOpt(CURLOPT_CONNECTTIMEOUT, 10);
-        $curl->setOpt(CURLOPT_TIMEOUT, 30);
-        $curl->post($this->getConfig('mgate_url') . '/v1/gateway/fetch', http_build_query($params));
-        $result = $curl->response;
+        try {
+            $curl->setUserAgent('MGate');
+            $curl->setOpt(CURLOPT_SSL_VERIFYPEER, 1);
+            $curl->setOpt(CURLOPT_SSL_VERIFYHOST, 2);
+            $curl->setOpt(CURLOPT_CONNECTTIMEOUT, 10);
+            $curl->setOpt(CURLOPT_TIMEOUT, 20);
+            $curl->post(rtrim((string) $this->getConfig('mgate_url', ''), '/') . '/v1/gateway/fetch', http_build_query($params));
+            $result = $curl->response;
 
-        if (!$result) {
-            throw new ApiException('网络异常');
+            if (!$result) {
+                throw new ApiException('网络异常');
+            }
+
+            if ($curl->error) {
+                if (isset($result->errors)) {
+                    $errors = (array) $result->errors;
+                    throw new ApiException($errors[array_keys($errors)[0]][0]);
+                }
+                if (isset($result->message)) {
+                    throw new ApiException($result->message);
+                }
+                throw new ApiException('未知错误');
+            }
+        } finally {
+            $curl->close();
         }
 
-        if ($curl->error) {
-            if (isset($result->errors)) {
-                $errors = (array) $result->errors;
-                throw new ApiException($errors[array_keys($errors)[0]][0]);
-            }
-            if (isset($result->message)) {
-                throw new ApiException($result->message);
-            }
-            throw new ApiException('未知错误');
-        }
-
-        $curl->close();
-
-        if (!isset($result->data->trade_no)) {
+        if (!isset($result->data->trade_no, $result->data->pay_url)) {
             throw new ApiException('接口请求失败');
         }
 
         return [
             'type' => 1,
-            'data' => $result->data->pay_url
+            'data' => $result->data->pay_url,
         ];
     }
 
     public function notify($params): array|bool
     {
-        if (!is_array($params) || !is_string($params['sign'] ?? null)) return false;
-        $sign = $params['sign']; unset($params['sign']); ksort($params);
+        if (!is_array($params) || !is_string($params['sign'] ?? null) || $params['sign'] === '') {
+            return false;
+        }
+
+        $sign = strtolower($params['sign']);
         $secret = (string) $this->getConfig('mgate_app_secret', '');
-        if ($secret === '' || !hash_equals(md5(http_build_query($params) . $secret), $sign)) return false;
-        // MGate installations differ: require an explicit, provider-verified callback contract.
+        if ($secret === '') {
+            return false;
+        }
+
+        $signParams = [];
+        foreach ($params as $key => $value) {
+            if ($key === 'sign' || $value === null || $value === '' || !is_scalar($value)) {
+                continue;
+            }
+            $signParams[$key] = is_float($value) ? (string) $value : $value;
+        }
+        ksort($signParams);
+
+        if (!hash_equals(md5(http_build_query($signParams) . $secret), $sign)) {
+            return false;
+        }
+
         $statusField = $this->getConfig('mgate_notify_status_field');
         $successValue = $this->getConfig('mgate_notify_success_value');
         $currency = $this->getConfig('mgate_source_currency');
         if (!is_string($statusField) || $statusField === '' || !is_scalar($successValue)
             || (string) $successValue === '' || !is_string($currency) || $currency === ''
-            || !isset($params[$statusField]) || !is_scalar($params[$statusField])
-            || (string) $params[$statusField] !== (string) $successValue
             || ($params['app_id'] ?? null) !== $this->getConfig('mgate_app_id')
-            || ($params['source_currency'] ?? null) !== $currency
-            || !is_string($params['out_trade_no'] ?? null) || $params['out_trade_no'] === ''
-            || !is_string($params['trade_no'] ?? null) || $params['trade_no'] === ''
-            || !preg_match('/\A[0-9]{1,12}\z/', (string) ($params['total_amount'] ?? ''))) return false;
-        return ['trade_no' => $params['out_trade_no'], 'callback_no' => $params['trade_no'],
-            'total_amount' => (int) $params['total_amount']];
+            || ($params['source_currency'] ?? null) !== $currency) {
+            return false;
+        }
+
+        if (!isset($params[$statusField]) || !is_scalar($params[$statusField])
+            || (string) $params[$statusField] !== (string) $successValue) {
+            return ['ignored' => true, 'custom_result' => 'success'];
+        }
+
+        if (!is_string($params['out_trade_no'] ?? null) || $params['out_trade_no'] === ''
+            || !is_string($params['trade_no'] ?? null) || $params['trade_no'] === '') {
+            return false;
+        }
+
+        try {
+            $amount = is_int($params['total_amount'] ?? null) || preg_match('/\A[0-9]{1,12}\z/', (string) ($params['total_amount'] ?? ''))
+                ? (int) $params['total_amount']
+                : PaymentAmount::minorUnits($params['total_amount'] ?? null);
+        } catch (\Throwable) {
+            return false;
+        }
+
+        return [
+            'trade_no' => $params['out_trade_no'],
+            'callback_no' => $params['trade_no'],
+            'total_amount' => $amount,
+        ];
     }
 }
