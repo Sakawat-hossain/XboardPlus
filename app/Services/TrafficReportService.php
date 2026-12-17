@@ -300,7 +300,7 @@ class TrafficReportService
                 ->where('id', $report->server_id)
                 ->incrementEach(
                     ['u' => $chunkRawU, 'd' => $chunkRawD],
-                    ['updated_at' => $now]
+                    ['updated_at' => now()]
                 );
 
             $chunk->status = TrafficReportChunk::STATUS_COMPLETED;
@@ -325,11 +325,21 @@ class TrafficReportService
 
         if ($needsRedisEnqueue && !empty($userIds)) {
             $enqueue = $redisEnqueue ?? static fn (array $ids) => Redis::sadd('traffic:pending_check', ...$ids);
-            $enqueue($userIds);
-            TrafficReportChunk::where('id', $chunkId)->update([
-                'quota_enqueued' => true,
-                'updated_at' => now()->timestamp,
-            ]);
+            try {
+                $enqueue($userIds);
+                TrafficReportChunk::where('id', $chunkId)->update([
+                    'quota_enqueued' => true,
+                    'updated_at' => now()->timestamp,
+                ]);
+            } catch (\Throwable $e) {
+                if ($redisEnqueue !== null) {
+                    throw $e;
+                }
+                Log::warning('Redis quota enqueue unavailable; durable pending quota row retained for recovery', [
+                    'chunk_id' => $chunkId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         return true;

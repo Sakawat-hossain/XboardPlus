@@ -165,12 +165,10 @@ class PaymentWebhookTest extends TestCase
             'status' => Order::STATUS_CANCELLED,
         ]);
         OrderCheckoutAttempt::create([
-            'user_id' => $user->id,
-            'trade_no' => $order->trade_no,
+            'order_id' => $order->id,
             'payment_id' => $payment->id,
-            'idempotency_key' => hash('sha256', $order->trade_no . ':' . $payment->id),
             'expected_amount' => 1000,
-            'state' => 'succeeded',
+            'state' => 'ready',
         ]);
 
         // Flush cache to verify DB OrderCheckoutAttempt fallback inside PaymentGuard.

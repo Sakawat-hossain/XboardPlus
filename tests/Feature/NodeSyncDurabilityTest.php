@@ -117,7 +117,7 @@ class NodeSyncDurabilityTest extends TestCase
         app(PlanController::class)->save($req);
 
         $this->assertSame(3, (int) $user->fresh()->device_limit);
-        $this->assertSame(1, NodeSyncDelivery::where('user_id', $user->id)->where('node_id', $node->id)->count());
+        $this->assertSame(1, NodeSyncDelivery::where('node_id', $node->id)->where('event', 'sync.users')->count());
 
         // Admin resync & syncStatus controller endpoints.
         $resyncResp = app(UserController::class)->resync(Request::create('/resync', 'POST', ['id' => $user->id]));

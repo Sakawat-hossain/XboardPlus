@@ -82,10 +82,15 @@ class RemainingWorkRegressionTest extends TestCase
     {
         $method=new \ReflectionMethod(OrderService::class,'getTime');
         $service=new OrderService(new Order);
+        $tz = (string) config('app.timezone', 'UTC');
         foreach ([['2027-01-31','monthly','2027-02-28'],['2028-01-31','monthly','2028-02-29'],['2028-02-29','yearly','2029-02-28'],['2027-01-31','quarterly','2027-04-30']] as [$date,$period,$expected]) {
-            $input=\Carbon\Carbon::parse($date)->timestamp;
-            $this->assertSame($expected,\Carbon\Carbon::createFromTimestamp($method->invoke($service,$period,$input))->toDateString());
+            $input=\Carbon\Carbon::parse($date, $tz)->timestamp;
+            $this->assertSame($expected,\Carbon\Carbon::createFromTimestamp($method->invoke($service,$period,$input), $tz)->toDateString());
         }
+        // Preserve local wall-clock hour in configured panel timezone (e.g. Asia/Shanghai).
+        $marchStart = \Carbon\Carbon::parse('2027-03-01 03:00:00', $tz)->timestamp;
+        $aprilEnd = \Carbon\Carbon::createFromTimestamp($method->invoke($service, 'monthly', $marchStart), $tz);
+        $this->assertSame('2027-04-01 03:00:00', $aprilEnd->format('Y-m-d H:i:s'));
     }
     public function test_first_administrator_cannot_be_created_twice(): void
     {
@@ -131,12 +136,18 @@ class RemainingWorkRegressionTest extends TestCase
             'transfer_enable' => 100,
             'prices' => ['monthly' => 10],
             'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+            'show' => true,
+            'sell' => true,
+            'renew' => true,
         ]);
         $newPlan = Plan::create([
             'name' => 'Pro',
             'transfer_enable' => 200,
             'prices' => ['monthly' => 50],
             'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+            'show' => true,
+            'sell' => true,
+            'renew' => true,
         ]);
 
         $now = time();

@@ -89,7 +89,7 @@ class LinuxRuntimeTest extends \Illuminate\Foundation\Testing\TestCase
         $bootstrap = 'require "vendor/autoload.php"; $app=require "bootstrap/app.php"; '
             . '$app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); ';
         return new \Symfony\Component\Process\Process([PHP_BINARY,'-r',$bootstrap.$body],base_path(),[
-            'APP_ENV'=>'testing','DB_CONNECTION'=>'mysql','DB_DATABASE'=>'xboardplus_integration','CACHE_PREFIX'=>'xboardplus_integration_',
+            'APP_ENV'=>'testing','APP_KEY'=>(string)config('app.key'),'DB_CONNECTION'=>'mysql','DB_DATABASE'=>'xboardplus_integration','CACHE_PREFIX'=>'xboardplus_integration_',
         ],null,20);
     }
 

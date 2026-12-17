@@ -249,11 +249,15 @@ class NodeSyncService
      */
     public static function notifyUsersUpdatedByGroup(int $groupId): void
     {
-        $servers = Server::whereJsonContains('group_ids', (string) $groupId)
+        $groupStr = (string) $groupId;
+        $servers = Server::query()
             ->where(function ($q) {
                 $q->where('enabled', 1)->orWhereNull('enabled');
             })
-            ->get();
+            ->get()
+            ->filter(function (Server $server) use ($groupStr) {
+                return in_array($groupStr, array_map('strval', $server->group_ids ?? []), true);
+            });
 
         foreach ($servers as $server) {
             $delivery = self::persistNodeDelivery($server->id, 'sync.users', []);

@@ -120,14 +120,9 @@ class TrafficReceiptAndStatsTest extends TestCase
         TrafficReportChunk::create([
             'traffic_report_id' => $report->id,
             'chunk_index' => 0,
-            'traffic' => [(string) $user->id => [500, 500]],
-            'raw_u' => 500,
-            'raw_d' => 500,
-            'rated_u' => 1000,
-            'rated_d' => 1000,
+            'payload' => [(string) $user->id => [500, 500]],
             'status' => TrafficReportChunk::STATUS_FAILED,
-            'attempts' => 1,
-            'last_error' => 'Simulated worker crash',
+            'quota_enqueued' => false,
         ]);
 
         $this->assertSame(0, Artisan::call('traffic:resume-reports'));
@@ -142,8 +137,8 @@ class TrafficReceiptAndStatsTest extends TestCase
         $this->assertSame(0, Artisan::call('traffic:reconcile'));
         $reconciliation = app(StatisticalService::class)->reconcileDailyTraffic($today);
         $this->assertSame(1000, (int) $reconciliation->receipt_raw_total);
-        $this->assertSame(1000, (int) $reconciliation->stat_server_raw_total);
-        $this->assertSame(2000, (int) $reconciliation->stat_user_rated_total);
+        $this->assertSame(1000, (int) $reconciliation->raw_server_total);
+        $this->assertSame(2000, (int) $reconciliation->rated_user_total);
         $this->assertFalse((bool) $reconciliation->flagged);
     }
 
@@ -159,7 +154,7 @@ class TrafficReceiptAndStatsTest extends TestCase
 
         $tz = (string) config('app.timezone', 'UTC');
         $curDay = Carbon::now($tz)->startOfDay()->timestamp;
-        $prevDay = $curDay - 86400 * 3;
+        $prevDay = $curDay - 86400 * 2;
         $outOfRangeDay = $curDay - 86400 * 30;
 
         StatUser::create([

@@ -373,7 +373,8 @@ class Server extends Model
     {
         $settings = json_decode($value, true) ?? [];
         $configs = self::PROTOCOL_CONFIGURATIONS[$this->type] ?? [];
-        return $this->castSettingsWithConfig($settings, $configs);
+        $result = $this->castSettingsWithConfig($settings, $configs);
+        return $this->preserveIdentitySettings($settings, $result);
     }
 
     public function setProtocolSettingsAttribute($value)
@@ -382,10 +383,23 @@ class Server extends Model
             $value = json_decode($value, true);
         }
 
+        $input = is_array($value) ? $value : [];
         $configs = self::PROTOCOL_CONFIGURATIONS[$this->type] ?? [];
-        $castedSettings = $this->castSettingsWithConfig($value ?? [], $configs);
+        $castedSettings = $this->castSettingsWithConfig($input, $configs);
+        $castedSettings = $this->preserveIdentitySettings($input, $castedSettings);
 
         $this->attributes['protocol_settings'] = json_encode($castedSettings);
+    }
+
+    private function preserveIdentitySettings(array $source, array $target): array
+    {
+        if (array_key_exists('opaque_relay', $source) && $source['opaque_relay'] !== null) {
+            $target['opaque_relay'] = (bool) $source['opaque_relay'];
+        }
+        if (isset($source['device_identity']) && is_string($source['device_identity']) && $source['device_identity'] !== '') {
+            $target['device_identity'] = $source['device_identity'];
+        }
+        return $target;
     }
 
     public function generateServerPassword(User $user): string

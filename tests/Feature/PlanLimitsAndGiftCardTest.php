@@ -101,7 +101,7 @@ class PlanLimitsAndGiftCardTest extends TestCase
         // Mystery card adding plan_id + 2 device_limit slots onto user with limited plan.
         $tpl = GiftCardTemplate::create([
             'name' => 'Plan + Device Bonus',
-            'type' => GiftCardTemplate::TYPE_TASK,
+            'type' => GiftCardTemplate::TYPE_PLAN,
             'status' => 1,
             'rewards' => [
                 'plan_id' => $limitedPlan->id,
@@ -134,7 +134,7 @@ class PlanLimitsAndGiftCardTest extends TestCase
         ]);
         $tplUnlim = GiftCardTemplate::create([
             'name' => 'Unlimited Plan + Device Bonus',
-            'type' => GiftCardTemplate::TYPE_TASK,
+            'type' => GiftCardTemplate::TYPE_PLAN,
             'status' => 1,
             'rewards' => ['plan_id' => $unlimitedPlan->id, 'plan_validity_days' => 30, 'device_limit' => 2],
             'admin_id' => 1,
@@ -190,6 +190,7 @@ class PlanLimitsAndGiftCardTest extends TestCase
             'host' => '127.0.0.1',
             'port' => 24443,
             'server_port' => 24443,
+            'rate' => 1,
             'group_ids' => [(string) $group->id],
             'enabled' => true,
         ]);
@@ -199,6 +200,7 @@ class PlanLimitsAndGiftCardTest extends TestCase
             'host' => '127.0.0.1',
             'port' => 24444,
             'server_port' => 24444,
+            'rate' => 1,
             'group_ids' => [(string) $group->id],
             'enabled' => true,
             'protocol_settings' => ['device_identity' => 'opaque_relay'],
@@ -211,6 +213,7 @@ class PlanLimitsAndGiftCardTest extends TestCase
             'host' => '198.51.100.77',
             'port' => 10443,
             'server_port' => 10443,
+            'rate' => 1,
             'group_ids' => [(string) $group->id],
             'show' => true,
             'enabled' => true,
@@ -221,6 +224,7 @@ class PlanLimitsAndGiftCardTest extends TestCase
             'host' => '198.51.100.77',
             'port' => 10443,
             'server_port' => 10443,
+            'rate' => 1,
             'group_ids' => [(string) $group->id],
             'show' => false,
             'enabled' => true,

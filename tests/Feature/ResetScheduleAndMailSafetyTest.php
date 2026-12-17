@@ -80,14 +80,17 @@ class ResetScheduleAndMailSafetyTest extends TestCase
 
     public function test_mail_template_parser_dedupe_watermark_and_stale_job_abort(): void
     {
-        // Parser handles Blade preservation vs XSS stripping cleanly.
+        // HtmlSanitizer strips javascript:/onclick inside HTML tags while preserving normal text, and MailTemplateParser escapes injected values.
+        $sanitized = \App\Support\HtmlSanitizer::sanitize('<a href="javascript:alert(1)" onclick="alert(2)">Click</a> online=true');
+        $this->assertStringNotContainsString('javascript:', $sanitized);
+        $this->assertStringNotContainsString('onclick=', $sanitized);
+        $this->assertStringContainsString('online=true', $sanitized);
+
         $rendered = MailTemplateParser::render(
-            '<a href="javascript:alert(1)" onclick="alert(2)">Click</a> {{name | Guest}}',
+            'Hi {{ name | Guest }} {{ missing | Fallback }}',
             ['name' => '<script>bad</script>']
         );
-        $this->assertStringNotContainsString('javascript:', $rendered);
-        $this->assertStringNotContainsString('onclick=', $rendered);
-        $this->assertStringContainsString('&lt;script&gt;bad&lt;/script&gt;', $rendered);
+        $this->assertSame('Hi &lt;script&gt;bad&lt;/script&gt; Fallback', $rendered);
 
         // Smart reminder watermark skips pre-existing overdue users, catches newly eligible ones, and prevents overlap.
         $plan = Plan::create(['name' => 'Mail Plan', 'transfer_enable' => 10, 'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY]);

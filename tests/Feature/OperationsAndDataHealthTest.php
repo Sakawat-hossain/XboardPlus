@@ -45,6 +45,7 @@ class OperationsAndDataHealthTest extends TestCase
         $oldAudit = AdminAuditLog::create([
             'admin_id' => 1,
             'action' => 'old.op',
+            'method' => 'POST',
             'ip' => '127.0.0.1',
             'created_at' => $oldTs,
             'updated_at' => $oldTs,
@@ -82,7 +83,7 @@ class OperationsAndDataHealthTest extends TestCase
             'updated_at' => now()->subDays(120),
         ]);
 
-        $summary = app(SystemController::class)->dataHealth()->getData(true);
+        $summary = app(SystemController::class)->dataHealth(Request::create('/dataHealth', 'GET'))->getData(true);
         $this->assertSame(1, $summary['data']['counts']['missing_inviters']);
         $this->assertSame(1, $summary['data']['counts']['aging_sessions']);
 
@@ -110,6 +111,7 @@ class OperationsAndDataHealthTest extends TestCase
             'host' => '127.0.0.1',
             'port' => 24443,
             'server_port' => 24443,
+            'rate' => 1,
             'machine_id' => $machine->id,
             'enabled' => true,
         ]);
