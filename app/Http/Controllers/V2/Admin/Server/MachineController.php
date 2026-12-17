@@ -107,7 +107,7 @@ class MachineController extends Controller
     }
 
     /**
-     * 获取机器模式一键安装命令
+     * 获取机器模式一键安装命令（签发短时效单次注册凭据）
      */
     public function installCommand(Request $request)
     {
@@ -116,10 +116,27 @@ class MachineController extends Controller
         ]);
 
         $machine = ServerMachine::find($params['id']);
+        $rawEnrollToken = \Illuminate\Support\Str::random(48);
+        $expiresAt = now()->addMinutes(15)->timestamp;
+
+        \App\Models\NodeEnrollmentToken::create([
+            'machine_id' => $machine->id,
+            'token_hash' => hash('sha256', $rawEnrollToken),
+            'expires_at' => $expiresAt,
+            'created_by' => $request->user()?->id,
+            'created_at' => now()->timestamp,
+            'updated_at' => now()->timestamp,
+        ]);
 
         return $this->success([
-            'command' => $this->buildInstallCommand($request, $machine),
+            'command' => $this->buildInstallCommand($request, $machine, $rawEnrollToken),
+            'enrollment_expires_at' => $expiresAt,
         ]);
+    }
+
+    public function compatibility()
+    {
+        return $this->success(app(\App\Services\DataHealthService::class)->nodeCompatibility());
     }
 
     /**
@@ -199,10 +216,20 @@ class MachineController extends Controller
         return $this->success($history);
     }
 
-    private function buildInstallCommand(Request $request, ServerMachine $machine): string
+    private function buildInstallCommand(Request $request, ServerMachine $machine, ?string $enrollToken = null): string
     {
         $panelUrl = rtrim((string) (admin_setting('app_url') ?: $request->getSchemeAndHttpHost()), '/');
         $installerUrl = (string) config('xboardplus.node_installer_url', 'https://raw.githubusercontent.com/Sakawat-hossain/xboardnodeplus/main/install.sh');
+
+        if ($enrollToken !== null && $enrollToken !== '') {
+            return sprintf(
+                'curl -fsSL %s | sudo bash -s -- --mode machine --panel %s --enroll-token %s --machine-id %d',
+                escapeshellarg($installerUrl),
+                escapeshellarg($panelUrl),
+                escapeshellarg($enrollToken),
+                $machine->id
+            );
+        }
 
         return sprintf(
             'curl -fsSL %s | sudo bash -s -- --mode machine --panel %s --token %s --machine-id %d',

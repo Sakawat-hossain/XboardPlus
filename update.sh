@@ -50,3 +50,5 @@ php artisan view:cache
 if id -u www >/dev/null 2>&1 && { [ -f "/etc/init.d/bt" ] || [ -f "/.dockerenv" ]; }; then
     chown -R www:www "$(pwd)"
 fi
+
+php artisan xboardplus:verify-deployment || true

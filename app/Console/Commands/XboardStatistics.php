@@ -54,8 +54,9 @@ class XboardStatistics extends Command
     private function stat()
     {
         try {
-            $endAt = strtotime(date('Y-m-d'));
-            $startAt = strtotime('-1 day', $endAt);
+            $tz = (string) config('app.timezone', 'UTC');
+            $endAt = \Carbon\Carbon::now($tz)->startOfDay()->timestamp;
+            $startAt = \Carbon\Carbon::now($tz)->subDay()->startOfDay()->timestamp;
             $statisticalService = new StatisticalService();
             $statisticalService->setStartAt($startAt);
             $statisticalService->setEndAt($endAt);
@@ -67,9 +68,17 @@ class XboardStatistics extends Command
                 ->first();
             if ($statistic) {
                 $statistic->update($data);
-                return;
+            } else {
+                Stat::create($data);
             }
-            Stat::create($data);
+
+            $reconciliation = $statisticalService->reconcileDailyTraffic($startAt);
+            if ($reconciliation->flagged) {
+                Log::warning('Daily traffic reconciliation flagged discrepancies', [
+                    'record_at' => $startAt,
+                    'notes' => $reconciliation->notes,
+                ]);
+            }
         } catch (\Exception $e) {
             Log::error($e->getMessage(), ['exception' => $e]);
         }

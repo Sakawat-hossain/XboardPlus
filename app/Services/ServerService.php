@@ -109,7 +109,7 @@ class ServerService
             ])
             ->get();
         $users = HookManager::filter('server.users.get', $users, $node);
-        if (DeviceSync::isHiddenRelayParent($node)) {
+        if (DeviceSync::isHiddenRelayParent($node) && !(bool) data_get($node->protocol_settings, 'opaque_relay', false)) {
             $users = $users->map(function ($user) {
                 $copy = is_object($user) ? clone $user : (object) $user;
                 $copy->device_limit = 0;
@@ -129,15 +129,17 @@ class ServerService
     /**
      * 处理节点流量数据汇报
      */
-    public static function processTraffic(Server $node, array $traffic): void
+    public static function processTraffic(Server $node, array $traffic, ?string $reportId = null, ?string $sourceKey = null): array
     {
-        $data = array_filter($traffic, fn($item) =>
-            is_array($item) && count($item) === 2
-            && is_numeric($item[0]) && is_numeric($item[1])
-        );
-
+        $data = TrafficReportService::normalizeTraffic($traffic);
         if (empty($data)) {
-            return;
+            return [
+                'accepted' => true,
+                'duplicate' => false,
+                'conflict' => false,
+                'report' => null,
+                'chunk_ids' => [],
+            ];
         }
 
         $nodeType = strtoupper($node->type);
@@ -146,7 +148,7 @@ class ServerService
         Cache::put(CacheKey::get("SERVER_{$nodeType}_ONLINE_USER", $nodeId), count($data), 3600);
         Cache::put(CacheKey::get("SERVER_{$nodeType}_LAST_PUSH_AT", $nodeId), time(), 3600);
 
-        (new UserService())->trafficFetch($node, $node->type, $data);
+        return app(TrafficReportService::class)->ingest($node, $data, $reportId, $sourceKey);
     }
 
     /**

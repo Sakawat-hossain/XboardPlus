@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\MailTemplateParser;
 use Illuminate\Database\Eloquent\Model;
 
 class MailTemplate extends Model
@@ -10,8 +11,23 @@ class MailTemplate extends Model
 
     protected $fillable = ['name', 'subject', 'content'];
 
+    public const SMART_REMINDER_VARS = [
+        'name',
+        'url',
+        'plan_name',
+        'expired_at',
+        'remaining_days',
+        'usage_percent',
+        'used_traffic',
+        'total_traffic',
+        'next_reset_at',
+        'renewal_url',
+        'replacement_plan',
+        'support_url',
+    ];
+
     /**
-     * Template definitions: required/optional vars and default content.
+     * Template definitions: required/optional vars and default labels.
      */
     public const TEMPLATES = [
         'verify' => [
@@ -27,38 +43,67 @@ class MailTemplate extends Model
         'remindExpire' => [
             'label' => '到期提醒',
             'required_vars' => [],
-            'optional_vars' => ['name', 'url'],
+            'optional_vars' => ['name', 'url', 'plan_name', 'expired_at', 'renewal_url', 'replacement_plan', 'support_url', 'next_reset_at'],
         ],
         'remindTraffic' => [
             'label' => '流量提醒',
             'required_vars' => [],
-            'optional_vars' => ['name', 'url'],
+            'optional_vars' => ['name', 'url', 'plan_name', 'usage_percent', 'used_traffic', 'total_traffic', 'next_reset_at', 'renewal_url', 'replacement_plan', 'support_url'],
         ],
         'mailLogin' => [
             'label' => '邮件登录',
             'required_vars' => ['link'],
             'optional_vars' => ['name', 'url'],
         ],
+        'smartExpire7d' => [
+            'label' => '智能提醒 · 到期前 7 天',
+            'required_vars' => [],
+            'optional_vars' => self::SMART_REMINDER_VARS,
+        ],
+        'smartExpire3d' => [
+            'label' => '智能提醒 · 到期前 3 天',
+            'required_vars' => [],
+            'optional_vars' => self::SMART_REMINDER_VARS,
+        ],
+        'smartExpire24h' => [
+            'label' => '智能提醒 · 到期前 24 小时',
+            'required_vars' => [],
+            'optional_vars' => self::SMART_REMINDER_VARS,
+        ],
+        'smartTraffic80' => [
+            'label' => '智能提醒 · 流量使用 80%',
+            'required_vars' => [],
+            'optional_vars' => self::SMART_REMINDER_VARS,
+        ],
+        'smartTraffic95' => [
+            'label' => '智能提醒 · 流量使用 95%',
+            'required_vars' => [],
+            'optional_vars' => self::SMART_REMINDER_VARS,
+        ],
+        'smartTrafficExhausted' => [
+            'label' => '智能提醒 · 流量已耗尽',
+            'required_vars' => [],
+            'optional_vars' => self::SMART_REMINDER_VARS,
+        ],
+        'smartExpired' => [
+            'label' => '智能提醒 · 订阅已过期',
+            'required_vars' => [],
+            'optional_vars' => self::SMART_REMINDER_VARS,
+        ],
     ];
 
-    /**
-     * Get template metadata (vars, label) for a given template name.
-     */
     public static function getMeta(string $name): ?array
     {
         return self::TEMPLATES[$name] ?? null;
     }
 
-    /**
-     * Get all template names.
-     */
     public static function getNames(): array
     {
         return array_keys(self::TEMPLATES);
     }
 
     /**
-     * Validate that required placeholders are present in the content.
+     * Validate that placeholders in template content are valid and include all required variables.
      */
     public static function validateContent(string $name, string $content): array
     {
@@ -67,12 +112,21 @@ class MailTemplate extends Model
             return ["Unknown template: {$name}"];
         }
 
-        $errors = [];
-        foreach ($meta['required_vars'] as $var) {
-            if (strpos($content, '{{' . $var . '}}') === false) {
-                $errors[] = "缺少必要占位符: {{{$var}}}";
-            }
+        $allowed = array_values(array_unique(array_merge($meta['required_vars'], $meta['optional_vars'])));
+        return MailTemplateParser::validate($content, $meta['required_vars'], $allowed, true);
+    }
+
+    /**
+     * Validate subject placeholders without requiring body-only required variables.
+     */
+    public static function validateSubject(string $name, string $subject): array
+    {
+        $meta = self::getMeta($name);
+        if (!$meta) {
+            return ["Unknown template: {$name}"];
         }
-        return $errors;
+
+        $allowed = array_values(array_unique(array_merge($meta['required_vars'], $meta['optional_vars'])));
+        return MailTemplateParser::validate($subject, [], $allowed, false);
     }
 }

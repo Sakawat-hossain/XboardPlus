@@ -31,6 +31,7 @@ class ServerRoute
         $router->group([
             'prefix' => 'server/machine',
         ], function ($route) {
+            $route->post('enroll', [MachineController::class, 'enroll']);
             $route->post('nodes', [MachineController::class, 'nodes']);
             $route->post('status', [MachineController::class, 'status']);
         });

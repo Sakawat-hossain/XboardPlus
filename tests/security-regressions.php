@@ -66,7 +66,7 @@ $results['festival_plan_id']=$festival->calculateActualRewards(new User);
 
 $c->instance(App\Support\Setting::class,new class { public function get($key){return null;} });
 Capsule::schema()->table('v2_user',function($t){$t->integer('expired_at')->nullable();$t->integer('plan_id')->nullable();$t->integer('group_id')->nullable();$t->integer('transfer_enable')->nullable();$t->integer('speed_limit')->nullable();$t->integer('device_limit')->nullable();});
-Capsule::schema()->table('v2_order',function($t){$t->integer('plan_id')->nullable();$t->integer('type')->nullable();$t->string('period')->nullable();});
+Capsule::schema()->table('v2_order',function($t){$t->integer('plan_id')->nullable();$t->integer('type')->nullable();$t->string('period')->nullable();$t->integer('term_start_at')->nullable();$t->integer('term_end_at')->nullable();$t->integer('term_net_amount')->nullable();});
 Capsule::schema()->create('v2_plan',function($t){$t->increments('id');$t->integer('group_id')->nullable();$t->integer('transfer_enable');$t->integer('speed_limit')->nullable();$t->integer('device_limit')->nullable();$t->timestamps();});
 $plan=Plan::create(['group_id'=>1,'transfer_enable'=>10]);
 $user=User::forceCreate(['balance'=>0,'plan_id'=>$plan->id,'expired_at'=>Carbon::parse('2027-01-15')->timestamp]);

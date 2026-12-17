@@ -107,8 +107,8 @@ class PlanResource extends JsonResource
     {
         $method = $this->resource['reset_traffic_method'];
         
-        if ($method === Plan::RESET_TRAFFIC_FOLLOW_SYSTEM) {
-            $method = admin_setting('reset_traffic_method', Plan::RESET_TRAFFIC_MONTHLY);
+        if ($method === null || $method === Plan::RESET_TRAFFIC_FOLLOW_SYSTEM) {
+            $method = \App\Services\TrafficResetService::resolveSystemResetMethod();
         }
         return match ($method) {
             Plan::RESET_TRAFFIC_FIRST_DAY_MONTH => __('First Day of Month'),

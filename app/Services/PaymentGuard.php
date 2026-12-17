@@ -35,17 +35,17 @@ class PaymentGuard
             return null;
         }
 
-        $cacheMap = Cache::get(self::CACHE_PREFIX . $order->trade_no);
-        if (is_array($cacheMap) && array_key_exists((string) $payment->id, $cacheMap)) {
-            return (int) $cacheMap[(string) $payment->id];
-        }
-
         $attempt = OrderCheckoutAttempt::query()
             ->where('order_id', $order->id)
             ->where('payment_id', $payment->id)
             ->first();
         if ($attempt && $attempt->expected_amount !== null) {
             return (int) $attempt->expected_amount;
+        }
+
+        $cacheMap = Cache::get(self::CACHE_PREFIX . $order->trade_no);
+        if (is_array($cacheMap) && array_key_exists((string) $payment->id, $cacheMap)) {
+            return (int) $cacheMap[(string) $payment->id];
         }
 
         if ((int) $order->payment_id === (int) $payment->id) {

@@ -45,16 +45,22 @@ class PlanController extends Controller
             
             DB::beginTransaction();
             try {
+                $affectedGroupIds = [];
                 if ($request->input('force_update')) {
+                    $oldGroupIds = User::where('plan_id', $plan->id)->distinct()->pluck('group_id')->all();
                     User::where('plan_id', $plan->id)->update([
                         'group_id' => $params['group_id'],
                         'transfer_enable' => $params['transfer_enable'] * 1073741824,
                         'speed_limit' => $params['speed_limit'],
                         'device_limit' => $params['device_limit'],
                     ]);
+                    $affectedGroupIds = array_values(array_unique(array_filter(array_merge($oldGroupIds, [$params['group_id'] ?? null]))));
                 }
                 $plan->update($params);
                 DB::commit();
+                foreach ($affectedGroupIds as $gid) {
+                    \App\Services\NodeSyncService::notifyUsersUpdatedByGroup((int) $gid);
+                }
                 return $this->success(true);
             } catch (\Exception $e) {
                 DB::rollBack();

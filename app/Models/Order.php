@@ -50,8 +50,22 @@ class Order extends Model
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
         'surplus_order_ids' => 'array',
-        'handling_amount' => 'integer'
+        'handling_amount' => 'integer',
+        'term_start_at' => 'integer',
+        'term_end_at' => 'integer',
+        'term_net_amount' => 'integer',
+        'surplus_review_required' => 'boolean',
     ];
+
+    /**
+     * Restrict queries to completed, invited orders with positive commission.
+     */
+    public function scopeCommissionEligible($query)
+    {
+        return $query->where('status', self::STATUS_COMPLETED)
+            ->whereNotNull('invite_user_id')
+            ->where('commission_balance', '>', 0);
+    }
 
     const STATUS_PENDING = 0; // 待支付
     const STATUS_PROCESSING = 1; // 开通中

@@ -158,8 +158,8 @@ class User extends Authenticatable
      */
     public function isActive(): bool
     {
-        return !$this->banned && 
-               ($this->expired_at === null || $this->expired_at > time()) &&
+        return !$this->banned &&
+               ($this->expired_at === null || $this->expired_at > now()->timestamp) &&
                $this->plan_id !== null;
     }
 
@@ -176,9 +176,14 @@ class User extends Authenticatable
      */
     public function shouldResetTraffic(): bool
     {
-        return $this->isActive() &&
-               $this->next_reset_at !== null &&
-               $this->next_reset_at <= time();
+        if (!$this->isActive() || $this->expired_at === null || $this->next_reset_at === null) {
+            return false;
+        }
+        if (\App\Services\TrafficResetService::resolveEffectiveResetMethod($this->plan) === Plan::RESET_TRAFFIC_NEVER) {
+            return false;
+        }
+
+        return $this->next_reset_at <= now()->timestamp;
     }
 
     /**

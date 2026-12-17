@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  panel-unit-and-feature:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: pdo_sqlite, pdo_mysql, redis, bcmath, gd, intl, zip, sockets, pcntl, mbstring, xml, curl
+          tools: composer:v2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate composer metadata
+        run: composer validate
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: PHP syntax lint
+        run: find app config database routes tests plugins-core -name '*.php' -print0 | xargs -0 -n1 php -l >/dev/null
+
+      - name: Admin JS syntax check
+        run: |
+          node --check public/assets/admin/assets/index-CEIYH7i8.js
+          node --check public/assets/admin/plus-enhancements.js
+
+      - name: Shell script syntax check
+        run: bash -n update.sh .docker/entrypoint.sh scripts/verify-deployment.sh
+
+      - name: Run PHPUnit suite (SQLite)
+        run: ./vendor/bin/phpunit
+
+      - name: Run security regressions script
+        run: php tests/security-regressions.php
+
+      - name: Audit locked dependencies
+        run: composer audit --locked --abandoned=ignore
+
+  integration-mariadb-redis:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: xboardplus_integration
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: pdo_mysql, redis, bcmath, gd, intl, zip, sockets, pcntl, mbstring, xml, curl
+          tools: composer:v2
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Run PHPUnit integration suite (MariaDB + Redis)
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_DATABASE: xboardplus_integration
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: 6379
+        run: ./vendor/bin/phpunit -c phpunit.integration.xml

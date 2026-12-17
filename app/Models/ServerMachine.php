@@ -31,6 +31,10 @@ class ServerMachine extends Model
         'is_active' => 'boolean',
         'last_seen_at' => 'integer',
         'load_status' => 'array',
+        'supports_report_id' => 'boolean',
+        'supports_sync_ack' => 'boolean',
+        'supports_device_leases' => 'boolean',
+        'last_sync_success_at' => 'integer',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
     ];

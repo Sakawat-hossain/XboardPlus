@@ -160,26 +160,10 @@ class GiftCardService
             }
         }
 
-        if (isset($rewards['transfer_enable']) && $rewards['transfer_enable'] > 0) {
-            $this->user->transfer_enable = ($this->user->transfer_enable ?? 0) + $rewards['transfer_enable'];
-        }
-
-        if (isset($rewards['device_limit']) && $rewards['device_limit'] > 0) {
-            $this->user->device_limit = ($this->user->device_limit ?? 0) + $rewards['device_limit'];
-        }
-
-        if (isset($rewards['reset_package']) && $rewards['reset_package']) {
-            if ($this->user->plan_id) {
-                if (!app(TrafficResetService::class)->performReset($this->user, TrafficResetLog::SOURCE_GIFT_CARD)) {
-                    throw new ApiException('Traffic reset failed');
-                }
-            }
-        }
-
         if (isset($rewards['plan_id'])) {
             $plan = Plan::find($rewards['plan_id']);
             if ($plan) {
-                $userService->assignPlan(
+                $this->user = $userService->assignPlan(
                     $this->user,
                     $plan,
                     $rewards['plan_validity_days'] ?? 0
@@ -189,6 +173,25 @@ class GiftCardService
             // 只有在不是套餐卡的情况下，才处理独立的有效期奖励
             if (isset($rewards['expire_days']) && $rewards['expire_days'] > 0) {
                 $userService->extendSubscription($this->user, $rewards['expire_days']);
+            }
+        }
+
+        if (isset($rewards['transfer_enable']) && $rewards['transfer_enable'] > 0) {
+            $this->user->transfer_enable = ($this->user->transfer_enable ?? 0) + $rewards['transfer_enable'];
+        }
+
+        if (isset($rewards['device_limit']) && (int) $rewards['device_limit'] > 0) {
+            // Unlimited accounts (null or 0) must stay unlimited when adding bonus device slots.
+            if ($this->user->device_limit !== null && (int) $this->user->device_limit > 0) {
+                $this->user->device_limit = (int) $this->user->device_limit + (int) $rewards['device_limit'];
+            }
+        }
+
+        if (isset($rewards['reset_package']) && $rewards['reset_package']) {
+            if ($this->user->plan_id) {
+                if (!app(TrafficResetService::class)->performReset($this->user, TrafficResetLog::SOURCE_GIFT_CARD)) {
+                    throw new ApiException('Traffic reset failed');
+                }
             }
         }
 

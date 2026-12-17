@@ -123,4 +123,86 @@ class RemainingWorkRegressionTest extends TestCase
         $request=new \Workerman\Protocols\Http\Request("GET /?token[]=bad&node_id=1 HTTP/1.1\r\nHost: localhost\r\n\r\n");
         (new \App\WebSocket\NodeWorker('127.0.0.1',18076))->onWebSocketConnect($connection,$request);
     }
+
+    public function test_multi_term_upgrade_surplus_preserves_future_term_and_prevents_double_spend(): void
+    {
+        $oldPlan = Plan::create([
+            'name' => 'Basic',
+            'transfer_enable' => 100,
+            'prices' => ['monthly' => 10],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+        ]);
+        $newPlan = Plan::create([
+            'name' => 'Pro',
+            'transfer_enable' => 200,
+            'prices' => ['monthly' => 50],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+        ]);
+
+        $now = time();
+        $user = User::withoutEvents(fn () => User::create([
+            'email' => 'surplus-multi@example.test',
+            'password' => bcrypt('secret'),
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
+            'plan_id' => $oldPlan->id,
+            'transfer_enable' => 100 * 1073741824,
+            'u' => 50 * 1073741824, // 50% used
+            'd' => 0,
+            'expired_at' => $now + 86400 * 40, // covers active term (10d left) + future prepaid term (30d)
+        ]));
+
+        // Term 1 (active: half elapsed, half left = 1000 cents -> ~50% time remaining = ~500, capped when change_order_event_id=1)
+        $t1 = Order::create([
+            'user_id' => $user->id,
+            'plan_id' => $oldPlan->id,
+            'type' => Order::TYPE_NEW_PURCHASE,
+            'period' => 'monthly',
+            'trade_no' => bin2hex(random_bytes(16)),
+            'total_amount' => 1000,
+            'term_start_at' => $now - 86400 * 10,
+            'term_end_at' => $now + 86400 * 10,
+            'term_net_amount' => 1000,
+            'status' => Order::STATUS_COMPLETED,
+        ]);
+        // Term 2 (future prepaid term: starts in future -> MUST keep 100% of 1000 cents even when traffic cap enabled)
+        $t2 = Order::create([
+            'user_id' => $user->id,
+            'plan_id' => $oldPlan->id,
+            'type' => Order::TYPE_RENEWAL,
+            'period' => 'monthly',
+            'trade_no' => bin2hex(random_bytes(16)),
+            'total_amount' => 1000,
+            'term_start_at' => $now + 86400 * 10,
+            'term_end_at' => $now + 86400 * 40,
+            'term_net_amount' => 1000,
+            'status' => Order::STATUS_COMPLETED,
+        ]);
+
+        admin_setting(['surplus_enable' => 1, 'plan_change_enable' => 1, 'change_order_event_id' => 1]);
+        $upgrade = OrderService::createFromRequest($user, $newPlan, 'monthly');
+        $this->assertSame(1500, (int) $upgrade->surplus_amount);
+        $this->assertSame([$t1->id, $t2->id], array_map('intval', $upgrade->surplus_order_ids));
+        $this->assertFalse((bool) $upgrade->surplus_review_required);
+
+        // Completing the upgrade consumes source orders into STATUS_DISCOUNTED; a forged second upgrade fails atomically.
+        $upgrade->forceFill(['status' => Order::STATUS_PROCESSING])->save();
+        (new OrderService($upgrade))->open();
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) $t1->fresh()->status);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) $t2->fresh()->status);
+
+        $forgedSecond = Order::create([
+            'user_id' => $user->id,
+            'plan_id' => $newPlan->id,
+            'type' => Order::TYPE_UPGRADE,
+            'period' => 'monthly',
+            'trade_no' => bin2hex(random_bytes(16)),
+            'total_amount' => 3500,
+            'surplus_amount' => 1500,
+            'surplus_order_ids' => [$t1->id, $t2->id],
+            'status' => Order::STATUS_PROCESSING,
+        ]);
+        $this->expectException(ApiException::class);
+        (new OrderService($forgedSecond))->open();
+    }
 }

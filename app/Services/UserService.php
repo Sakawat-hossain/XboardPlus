@@ -114,21 +114,9 @@ class UserService
         return true;
     }
 
-    public function trafficFetch(Server $server, string $protocol, array $data)
+    public function trafficFetch(Server $server, string $protocol, array $data, ?string $reportId = null, ?string $sourceKey = null): array
     {
-        $server->rate = $server->getCurrentRate();
-        $server = $server->toArray();
-
-        list($server, $protocol, $data) = HookManager::filter('traffic.process.before', [$server, $protocol, $data]);
-        // Compatible with legacy hook
-        list($server, $protocol, $data) = HookManager::filter('traffic.before_process', [$server, $protocol, $data]);
-
-        $timestamp = strtotime(date('Y-m-d'));
-        collect($data)->chunk(1000)->each(function ($chunk) use ($timestamp, $server, $protocol) {
-            TrafficFetchJob::dispatch($server, $chunk->toArray(), $protocol, $timestamp);
-            StatUserJob::dispatch($server, $chunk->toArray(), $protocol, 'd');
-            StatServerJob::dispatch($server, $chunk->toArray(), $protocol, 'd');
-        });
+        return app(TrafficReportService::class)->ingest($server, $data, $reportId, $sourceKey);
     }
 
     /**
@@ -175,15 +163,15 @@ class UserService
         $user->remind_traffic = admin_setting('default_remind_traffic', 1);
         $user->expired_at = null;
 
-        // 可选字段
-        $this->setOptionalFields($user, $data);
-
         // 处理计划
         if (isset($data['plan_id'])) {
             $this->setPlanForUser($user, $data['plan_id'], $data['expired_at'] ?? null);
         } else {
             $this->setTryOutPlan(user: $user);
         }
+
+        // 可选字段（允许显式非空值覆盖套餐默认值）
+        $this->setOptionalFields($user, $data);
 
         return $user;
     }
@@ -198,14 +186,29 @@ class UserService
             'telegram_id',
             'group_id',
             'speed_limit',
+            'device_limit',
             'expired_at',
             'transfer_enable'
         ];
 
         foreach ($optionalFields as $field) {
-            if (array_key_exists($field, $data)) {
+            if (array_key_exists($field, $data) && $data[$field] !== null) {
                 $user->{$field} = $data[$field];
             }
+        }
+    }
+
+    /**
+     * Share plan attribute assignment across creation, trial, order, and gift card paths.
+     */
+    public function applyPlanAttributes(User $user, Plan $plan, bool $preserveLimits = false): void
+    {
+        $user->plan_id = $plan->id;
+        $user->group_id = $plan->group_id;
+        $user->transfer_enable = (int) $plan->transfer_enable * 1073741824;
+        if (!$preserveLimits) {
+            $user->speed_limit = $plan->speed_limit;
+            $user->device_limit = $plan->device_limit;
         }
     }
 
@@ -218,10 +221,7 @@ class UserService
         if (!$plan)
             return;
 
-        $user->plan_id = $plan->id;
-        $user->group_id = $plan->group_id;
-        $user->transfer_enable = $plan->transfer_enable * 1073741824;
-        $user->speed_limit = $plan->speed_limit;
+        $this->applyPlanAttributes($user, $plan);
 
         if ($expiredAt) {
             $user->expired_at = $expiredAt;
@@ -246,11 +246,7 @@ class UserService
             $user = $this->extendSubscription($user, $validityDays);
         }
 
-        $user->plan_id = $plan->id;
-        $user->group_id = $plan->group_id;
-        $user->transfer_enable = $plan->transfer_enable * 1073741824;
-        $user->speed_limit = $plan->speed_limit;
-        $user->device_limit = $plan->device_limit;
+        $this->applyPlanAttributes($user, $plan);
 
         $user->save();
         app(TrafficResetService::class)->performReset($user, \App\Models\TrafficResetLog::SOURCE_GIFT_CARD);
@@ -270,8 +266,9 @@ class UserService
             return $user;
         }
 
-        $currentExpired = $user->expired_at ?? time();
-        $user->expired_at = max($currentExpired, time()) + ($days * 86400);
+        $now = now()->timestamp;
+        $currentExpired = $user->expired_at ?? $now;
+        $user->expired_at = max($currentExpired, $now) + ($days * 86400);
 
         return $user;
     }
@@ -288,10 +285,9 @@ class UserService
         if (!$plan)
             return;
 
-        $user->transfer_enable = $plan->transfer_enable * 1073741824;
-        $user->plan_id = $plan->id;
-        $user->group_id = $plan->group_id;
-        $user->expired_at = time() + (admin_setting('try_out_hour', 1) * 3600);
-        $user->speed_limit = $plan->speed_limit;
+        $this->applyPlanAttributes($user, $plan);
+        $rawHours = admin_setting('try_out_hour', 1);
+        $hours = is_numeric($rawHours) ? max(0.0, (float) $rawHours) : 1.0;
+        $user->expired_at = now()->timestamp + (int) round($hours * 3600);
     }
 }

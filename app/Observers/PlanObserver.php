@@ -18,17 +18,14 @@ class PlanObserver
         }
         $trafficResetService = app(TrafficResetService::class);
         User::where('plan_id', $plan->id)
-            ->where('banned', 0)
-            ->where(function ($query) {
-                $query->where('expired_at', '>', time())
-                    ->orWhereNull('expired_at');
-            })
+            ->with('plan')
             ->lazyById(500)
             ->each(function (User $user) use ($trafficResetService) {
-                $nextResetTime = $trafficResetService->calculateNextResetTime($user);
-                $user->update([
-                    'next_reset_at' => $nextResetTime?->timestamp,
-                ]);
+                User::withoutEvents(function () use ($user, $trafficResetService) {
+                    $nextResetTime = $trafficResetService->calculateNextResetTime($user);
+                    $user->next_reset_at = $nextResetTime?->timestamp;
+                    $user->save();
+                });
             });
     }
 }

@@ -111,20 +111,30 @@ class OrderService
             if ($order->refund_amount) {
                 $this->user->balance += $order->refund_amount;
             }
-            if ($order->surplus_order_ids) {
-                Order::whereIn('id', $order->surplus_order_ids)->update(['status' => Order::STATUS_DISCOUNTED]);
+            if (!empty($order->surplus_order_ids)) {
+                $uniqueIds = array_values(array_unique(array_map('intval', $order->surplus_order_ids)));
+                $creditOrders = Order::whereIn('id', $uniqueIds)->lockForUpdate()->get();
+                if (
+                    $creditOrders->count() !== count($uniqueIds)
+                    || $creditOrders->contains(fn ($creditOrder) => (int) $creditOrder->status !== Order::STATUS_COMPLETED)
+                ) {
+                    throw new ApiException(__('Upgrade credit has already been consumed by another order'));
+                }
+                Order::whereIn('id', $uniqueIds)->update(['status' => Order::STATUS_DISCOUNTED]);
             }
             $normalizedPeriod = PlanService::getPeriodKey((string) $order->period);
             $wasExhausted = $this->user->transfer_enable > 0
                 && (($this->user->u ?? 0) + ($this->user->d ?? 0)) >= $this->user->transfer_enable;
 
             $didReset = match ($normalizedPeriod) {
-                Plan::PERIOD_ONETIME => $this->buyByOneTime($plan),
+                Plan::PERIOD_ONETIME => $this->buyByOneTime($order, $plan),
                 Plan::PERIOD_RESET_TRAFFIC => $this->resetTrafficOrFailAndReturnTrue(),
                 default => $this->buyByPeriod($order, $plan, $wasExhausted),
             };
-            $this->setSpeedLimit($plan->speed_limit);
-            $this->setDeviceLimit($plan->device_limit);
+            if ($normalizedPeriod !== Plan::PERIOD_RESET_TRAFFIC) {
+                $this->setSpeedLimit($plan->speed_limit);
+                $this->setDeviceLimit($plan->device_limit);
+            }
             $this->user->saveOrFail();
             $eventId = match ((int) $order->type) {
                 Order::TYPE_NEW_PURCHASE => admin_setting('new_order_event_id', 0),
@@ -161,10 +171,11 @@ class OrderService
     public function setOrderType(User $user)
     {
         $order = $this->order;
+        $now = now()->timestamp;
         $normalizedPeriod = PlanService::getPeriodKey((string) $order->period);
         if ($normalizedPeriod === Plan::PERIOD_RESET_TRAFFIC) {
             $order->type = Order::TYPE_RESET_TRAFFIC;
-        } else if ($user->plan_id !== NULL && $order->plan_id !== $user->plan_id && ($user->expired_at > time() || $user->expired_at === NULL)) {
+        } else if ($user->plan_id !== NULL && $order->plan_id !== $user->plan_id && ($user->expired_at > $now || $user->expired_at === NULL)) {
             if (!(int) admin_setting('plan_change_enable', 1))
                 throw new ApiException('目前不允许更改订阅，请联系客服或提交工单操作');
             $order->type = Order::TYPE_UPGRADE;
@@ -176,7 +187,7 @@ class OrderService
             } else {
                 $order->total_amount = (int) ($order->total_amount - $order->surplus_amount);
             }
-        } else if (($user->expired_at === null || $user->expired_at > time()) && $order->plan_id == $user->plan_id) { // 用户订阅未过期或按流量订阅 且购买订阅与当前订阅相同 === 续费
+        } else if (($user->expired_at === null || $user->expired_at > $now) && $order->plan_id == $user->plan_id) { // 用户订阅未过期或按流量订阅 且购买订阅与当前订阅相同 === 续费
             $order->type = Order::TYPE_RENEWAL;
         } else { // 新购
             $order->type = Order::TYPE_NEW_PURCHASE;
@@ -233,67 +244,166 @@ class OrderService
 
     private function getSurplusValue(User $user, Order $order)
     {
+        $reservedIds = Order::where('user_id', $user->id)
+            ->where('type', Order::TYPE_UPGRADE)
+            ->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING])
+            ->whereNotNull('surplus_order_ids')
+            ->pluck('surplus_order_ids')
+            ->flatten()
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
         if ($user->expired_at === NULL) {
             $lastOneTimeOrder = Order::where('user_id', $user->id)
                 ->where('period', Plan::PERIOD_ONETIME)
                 ->where('status', Order::STATUS_COMPLETED)
+                ->when(!empty($reservedIds), fn ($q) => $q->whereNotIn('id', $reservedIds))
                 ->orderBy('id', 'DESC')
                 ->first();
-            if (!$lastOneTimeOrder)
-                return;
-            $nowUserTraffic = Helper::transferToGB($user->transfer_enable);
-            if (!$nowUserTraffic)
-                return;
-            $paidTotalAmount = ($lastOneTimeOrder->total_amount + $lastOneTimeOrder->balance_amount);
-            if (!$paidTotalAmount)
-                return;
-            $trafficUnitPrice = $paidTotalAmount / $nowUserTraffic;
-            $notUsedTraffic = $nowUserTraffic - Helper::transferToGB($user->u + $user->d);
-            $result = $trafficUnitPrice * $notUsedTraffic;
-            $order->surplus_amount = (int) ($result > 0 ? $result : 0);
-            $order->surplus_order_ids = Order::where('user_id', $user->id)
-                ->where('period', '!=', Plan::PERIOD_RESET_TRAFFIC)
-                ->where('status', Order::STATUS_COMPLETED)
-                ->pluck('id')
-                ->all();
-        } else {
-            $orders = Order::query()
-                ->where('user_id', $user->id)
-                ->whereNotIn('period', [Plan::PERIOD_RESET_TRAFFIC, Plan::PERIOD_ONETIME])
-                ->where('status', Order::STATUS_COMPLETED)
-                ->get();
-
-            if ($orders->isEmpty()) {
+            if (!$lastOneTimeOrder) {
                 $order->surplus_amount = 0;
                 $order->surplus_order_ids = [];
                 return;
             }
+            $nowUserTraffic = Helper::transferToGB($user->transfer_enable);
+            if (!$nowUserTraffic) {
+                return;
+            }
+            $paidTotalAmount = max(0, (int) ($lastOneTimeOrder->term_net_amount ?? (
+                (int) $lastOneTimeOrder->total_amount
+                + (int) $lastOneTimeOrder->balance_amount
+                + (int) $lastOneTimeOrder->surplus_amount
+                - (int) $lastOneTimeOrder->refund_amount
+            )));
+            if (!$paidTotalAmount) {
+                return;
+            }
+            $trafficUnitPrice = $paidTotalAmount / $nowUserTraffic;
+            $notUsedTraffic = max(0, $nowUserTraffic - Helper::transferToGB(($user->u ?? 0) + ($user->d ?? 0)));
+            $order->surplus_amount = (int) round(max(0, $trafficUnitPrice * $notUsedTraffic));
+            $order->surplus_order_ids = Order::where('user_id', $user->id)
+                ->where('period', '!=', Plan::PERIOD_RESET_TRAFFIC)
+                ->where('status', Order::STATUS_COMPLETED)
+                ->when(!empty($reservedIds), fn ($q) => $q->whereNotIn('id', $reservedIds))
+                ->pluck('id')
+                ->all();
+            return;
+        }
 
-            $orderAmountSum = $orders->sum(fn($item) => $item->total_amount + $item->balance_amount + $item->surplus_amount - $item->refund_amount);
-            $orderMonthSum = $orders->sum(fn($item) => self::STR_TO_TIME[PlanService::getPeriodKey($item->period)] ?? 0);
-            $firstOrderAt = $orders->min('created_at');
-            $expiredAt = Carbon::createFromTimestamp($firstOrderAt)->addMonthsNoOverflow($orderMonthSum);
+        $orders = Order::query()
+            ->where('user_id', $user->id)
+            ->whereNotIn('period', [Plan::PERIOD_RESET_TRAFFIC, Plan::PERIOD_ONETIME])
+            ->where('status', Order::STATUS_COMPLETED)
+            ->when(!empty($reservedIds), fn ($q) => $q->whereNotIn('id', $reservedIds))
+            ->orderBy('id', 'ASC')
+            ->get();
 
-            $now = now();
-            $totalSeconds = $expiredAt->timestamp - $firstOrderAt;
-            $remainSeconds = max(0, $expiredAt->timestamp - $now->timestamp);
-            $cycleRatio = $totalSeconds > 0 ? $remainSeconds / $totalSeconds : 0;
+        if ($orders->isEmpty()) {
+            $order->surplus_amount = 0;
+            $order->surplus_order_ids = [];
+            return;
+        }
 
-            $plan = Plan::find($user->plan_id);
-            $totalTraffic = $plan?->transfer_enable * $orderMonthSum;
-            $usedTraffic = Helper::transferToGB($user->u + $user->d);
-            $remainTraffic = max(0, $totalTraffic - $usedTraffic);
-            $trafficRatio = $totalTraffic > 0 ? $remainTraffic / $totalTraffic : 0;
+        $nowTs = now()->timestamp;
+        $tz = (string) config('app.timezone', 'UTC');
+        $applyTrafficCap = (int) admin_setting('change_order_event_id', 0) === 1;
+        $trafficRatio = null;
+        if ($applyTrafficCap && (int) $user->transfer_enable > 0) {
+            $remainBytes = max(0, (int) $user->transfer_enable - ((int) ($user->u ?? 0) + (int) ($user->d ?? 0)));
+            $trafficRatio = min(1.0, $remainBytes / (int) $user->transfer_enable);
+        }
 
-            $ratio = $cycleRatio;
-            if (admin_setting('change_order_event_id', 0) == 1) {
-                $ratio = min($cycleRatio, $trafficRatio);
+        $hasAllRecordedTerms = $orders->every(fn ($item) => $item->term_start_at !== null && $item->term_end_at !== null);
+        $terms = [];
+        $ambiguousReasons = [];
+
+        if ($hasAllRecordedTerms) {
+            $maxTermEnd = null;
+            foreach ($orders as $item) {
+                $start = (int) $item->term_start_at;
+                $end = (int) $item->term_end_at;
+                $net = max(0, (int) ($item->term_net_amount ?? (
+                    (int) $item->total_amount + (int) $item->balance_amount + (int) $item->surplus_amount - (int) $item->refund_amount
+                )));
+                $maxTermEnd = $maxTermEnd === null ? $end : max($maxTermEnd, $end);
+                $terms[] = ['order' => $item, 'start' => $start, 'end' => $end, 'net' => $net];
+            }
+            if ($maxTermEnd !== null && abs($maxTermEnd - (int) $user->expired_at) > 60) {
+                $ambiguousReasons[] = 'subscription_expiry_differs_from_recorded_terms';
+            }
+        } else {
+            // Reconstruct current active streak conservatively when older orders predate term columns.
+            $ambiguousReasons[] = 'legacy_orders_missing_term_bounds';
+            $cursorEnd = null;
+            $streakTerms = [];
+            foreach ($orders as $item) {
+                $periodKey = PlanService::getPeriodKey((string) $item->period);
+                $months = self::STR_TO_TIME[$periodKey] ?? 0;
+                $anchor = (int) ($item->paid_at ?: $item->created_at);
+                if ($cursorEnd !== null && $anchor > $cursorEnd) {
+                    $streakTerms = [];
+                    $cursorEnd = null;
+                }
+                $start = ($item->term_start_at !== null)
+                    ? (int) $item->term_start_at
+                    : ($cursorEnd !== null ? max($anchor, $cursorEnd) : $anchor);
+                $end = ($item->term_end_at !== null)
+                    ? (int) $item->term_end_at
+                    : Carbon::createFromTimestamp($start, $tz)->addMonthsNoOverflow($months)->timestamp;
+                $net = max(0, (int) ($item->term_net_amount ?? (
+                    (int) $item->total_amount + (int) $item->balance_amount + (int) $item->surplus_amount - (int) $item->refund_amount
+                )));
+                $cursorEnd = $end;
+                $streakTerms[] = ['order' => $item, 'start' => $start, 'end' => $end, 'net' => $net];
+            }
+            $terms = $streakTerms;
+            if ($cursorEnd !== null && abs($cursorEnd - (int) $user->expired_at) > 60) {
+                $ambiguousReasons[] = 'legacy_timeline_mismatch';
+            }
+        }
+
+        $totalCredit = 0.0;
+        $eligibleOrderIds = [];
+        foreach ($terms as $term) {
+            /** @var Order $termOrder */
+            $termOrder = $term['order'];
+            $start = $term['start'];
+            $end = $term['end'];
+            $net = $term['net'];
+
+            if ($end <= $start || $end <= $nowTs || $net <= 0) {
+                continue;
+            }
+            if ((int) $termOrder->plan_id !== (int) $user->plan_id && $termOrder->term_start_at === null) {
+                $ambiguousReasons[] = 'plan_mismatch_in_legacy_history';
+                continue;
             }
 
+            if ($start >= $nowTs) {
+                // Future prepaid term: preserve 100% of net value.
+                $ratio = 1.0;
+            } else {
+                // Active term: prorate strictly by remaining seconds; apply optional traffic cap only to active term.
+                $ratio = ($end - $nowTs) / ($end - $start);
+                if ($trafficRatio !== null) {
+                    $ratio = min($ratio, $trafficRatio);
+                }
+            }
 
-            $order->surplus_amount = (int) max(0, $orderAmountSum * $ratio);
-            $order->surplus_order_ids = $orders->pluck('id')->all();
+            $credit = $net * max(0.0, min(1.0, $ratio));
+            if ($credit > 0) {
+                $totalCredit += $credit;
+                $eligibleOrderIds[] = $termOrder->id;
+            }
         }
+
+        if (!empty($ambiguousReasons)) {
+            $order->surplus_review_required = true;
+            $order->surplus_review_reason = implode(',', array_unique($ambiguousReasons));
+        }
+
+        $order->surplus_amount = (int) max(0, round($totalCredit));
+        $order->surplus_order_ids = $eligibleOrderIds;
     }
 
     public function paid(string $callbackNo)
@@ -364,17 +474,26 @@ class OrderService
 
     private function buyByPeriod(Order $order, Plan $plan, bool $wasExhausted = false): bool
     {
-        // change plan process
+        $now = now()->timestamp;
         if ((int) $order->type === Order::TYPE_UPGRADE) {
-            $this->user->expired_at = time();
+            $this->user->expired_at = $now;
         }
         $wasPermanent = $this->user->expired_at === NULL;
         $shouldReset = $wasPermanent || (int) $order->type === Order::TYPE_NEW_PURCHASE || $wasExhausted;
 
-        $this->user->transfer_enable = $plan->transfer_enable * 1073741824;
-        $this->user->plan_id = $plan->id;
-        $this->user->group_id = $plan->group_id;
-        $this->user->expired_at = $this->getTime($order->period, $this->user->expired_at);
+        $termStart = ($this->user->expired_at === null || (int) $this->user->expired_at < $now)
+            ? $now
+            : (int) $this->user->expired_at;
+        $termEnd = $this->getTime($order->period, $termStart);
+
+        app(UserService::class)->applyPlanAttributes($this->user, $plan);
+        $this->user->expired_at = $termEnd;
+
+        if (array_key_exists('term_start_at', $order->getAttributes())) {
+            $order->term_start_at = $termStart;
+            $order->term_end_at = $termEnd;
+            $order->term_net_amount = max(0, (int) $order->total_amount + (int) $order->balance_amount + (int) $order->surplus_amount - (int) $order->refund_amount);
+        }
 
         if ($shouldReset) {
             $this->user->saveOrFail();
@@ -385,12 +504,15 @@ class OrderService
         return false;
     }
 
-    private function buyByOneTime(Plan $plan): bool
+    private function buyByOneTime(Order $order, Plan $plan): bool
     {
-        $this->user->transfer_enable = $plan->transfer_enable * 1073741824;
-        $this->user->plan_id = $plan->id;
-        $this->user->group_id = $plan->group_id;
+        app(UserService::class)->applyPlanAttributes($this->user, $plan);
         $this->user->expired_at = NULL;
+        if (array_key_exists('term_start_at', $order->getAttributes())) {
+            $order->term_start_at = now()->timestamp;
+            $order->term_end_at = null;
+            $order->term_net_amount = max(0, (int) $order->total_amount + (int) $order->balance_amount + (int) $order->surplus_amount - (int) $order->refund_amount);
+        }
         $this->user->saveOrFail();
         $this->user->setRelation('plan', $plan);
         $this->resetTrafficOrFail();
@@ -400,18 +522,20 @@ class OrderService
     /**
      * 计算套餐到期时间
      * @param string $periodKey
-     * @param int $timestamp
+     * @param int|null $timestamp
      * @return int
      * @throws ApiException
      */
-    private function getTime(string $periodKey, ?int $timestamp = null): int
+    public function getTime(string $periodKey, ?int $timestamp = null): int
     {
-        $timestamp = $timestamp < time() ? time() : $timestamp;
+        $now = now()->timestamp;
+        $tz = (string) config('app.timezone', 'UTC');
+        $timestamp = ($timestamp === null || $timestamp < $now) ? $now : $timestamp;
         $periodKey = PlanService::getPeriodKey($periodKey);
 
         if (isset(self::STR_TO_TIME[$periodKey])) {
             $months = self::STR_TO_TIME[$periodKey];
-            return Carbon::createFromTimestamp($timestamp)->addMonthsNoOverflow($months)->timestamp;
+            return Carbon::createFromTimestamp($timestamp, $tz)->addMonthsNoOverflow($months)->timestamp;
         }
 
         throw new ApiException('无效的套餐周期');

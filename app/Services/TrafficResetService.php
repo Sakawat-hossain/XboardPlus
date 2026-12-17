@@ -17,6 +17,39 @@ use App\Services\Plugin\HookManager;
 class TrafficResetService
 {
   /**
+   * Resolve the global reset method, treating null/empty/invalid settings as monthly.
+   */
+  public static function resolveSystemResetMethod(): int
+  {
+    $raw = admin_setting('reset_traffic_method', Plan::RESET_TRAFFIC_MONTHLY);
+    if ($raw === null || (is_string($raw) && trim($raw) === '')) {
+      return Plan::RESET_TRAFFIC_MONTHLY;
+    }
+    $val = (int) $raw;
+    return in_array($val, [
+      Plan::RESET_TRAFFIC_FIRST_DAY_MONTH,
+      Plan::RESET_TRAFFIC_MONTHLY,
+      Plan::RESET_TRAFFIC_NEVER,
+      Plan::RESET_TRAFFIC_FIRST_DAY_YEAR,
+      Plan::RESET_TRAFFIC_YEARLY,
+    ], true) ? $val : Plan::RESET_TRAFFIC_MONTHLY;
+  }
+
+  /**
+   * Resolve effective reset method for a plan, falling back to system default.
+   */
+  public static function resolveEffectiveResetMethod(?Plan $plan): int
+  {
+    if (!$plan) {
+      return self::resolveSystemResetMethod();
+    }
+    if ($plan->reset_traffic_method === null || $plan->reset_traffic_method === Plan::RESET_TRAFFIC_FOLLOW_SYSTEM) {
+      return self::resolveSystemResetMethod();
+    }
+    return (int) $plan->reset_traffic_method;
+  }
+
+  /**
    * Check if a user's traffic should be reset and perform the reset.
    */
   public function checkAndReset(User $user, string $triggerSource = TrafficResetLog::SOURCE_AUTO): bool
@@ -31,30 +64,56 @@ class TrafficResetService
   /**
    * Perform the traffic reset for a user.
    */
-  public function performReset(User $user, string $triggerSource = TrafficResetLog::SOURCE_MANUAL): bool
-  {
+  public function performReset(
+    User $user,
+    string $triggerSource = TrafficResetLog::SOURCE_MANUAL,
+    array $metadata = [],
+    ?callable $lockedEligibilityCheck = null
+  ): bool {
     try {
-      return DB::transaction(function () use ($user, $triggerSource) {
+      return DB::transaction(function () use ($user, $triggerSource, $metadata, $lockedEligibilityCheck) {
         $locked = User::whereKey($user->getKey())->lockForUpdate()->firstOrFail();
-        // Automatic resets must recheck the schedule after obtaining the lock.
-        if ($triggerSource === TrafficResetLog::SOURCE_AUTO && !$locked->shouldResetTraffic()) {
-          return false;
-        }
-        // Preserve pending plan changes from the order transaction, but never stale counters.
+        $locked->loadMissing('plan');
+
+        $isScheduledSource = in_array($triggerSource, [
+          TrafficResetLog::SOURCE_AUTO,
+          TrafficResetLog::SOURCE_CRON,
+          TrafficResetLog::SOURCE_USER_ACCESS,
+        ], true);
+
+        // Preserve pending plan/expiry updates from order/gift-card transactions, never stale counters.
         $pending = array_diff_key($user->getDirty(), array_flip(['u', 'd', 'reset_count', 'last_reset_at', 'next_reset_at']));
         $user->setRawAttributes($locked->getAttributes(), true);
         $user->forceFill($pending);
         $user->unsetRelations();
+        $user->loadMissing('plan');
+
+        if ($isScheduledSource) {
+          if (!$user->isActive() || $user->expired_at === null) {
+            return false;
+          }
+          if (self::resolveEffectiveResetMethod($user->plan) === Plan::RESET_TRAFFIC_NEVER) {
+            return false;
+          }
+          $eligible = $lockedEligibilityCheck !== null
+            ? (bool) $lockedEligibilityCheck($user)
+            : $user->shouldResetTraffic();
+          if (!$eligible) {
+            return false;
+          }
+        }
+
         $oldUpload = $user->u ?? 0;
         $oldDownload = $user->d ?? 0;
         $oldTotal = $oldUpload + $oldDownload;
 
         $nextResetTime = $this->calculateNextResetTime($user);
+        $nowTs = now()->timestamp;
 
         $user->update([
           'u' => 0,
           'd' => 0,
-          'last_reset_at' => time(),
+          'last_reset_at' => $nowTs,
           'reset_count' => $user->reset_count + 1,
           'next_reset_at' => $nextResetTime ? $nextResetTime->timestamp : null,
         ]);
@@ -68,6 +127,7 @@ class TrafficResetService
           'new_upload' => 0,
           'new_download' => 0,
           'new_total' => 0,
+          'metadata' => !empty($metadata) ? $metadata : null,
         ]);
 
         $this->clearUserCache($user);
@@ -91,22 +151,16 @@ class TrafficResetService
    */
   public function calculateNextResetTime(User $user): ?Carbon
   {
+    $user->loadMissing('plan');
     if (
       !$user->plan
-      || $user->plan->reset_traffic_method === Plan::RESET_TRAFFIC_NEVER
-      || ($user->plan->reset_traffic_method === Plan::RESET_TRAFFIC_FOLLOW_SYSTEM
-        && (int) admin_setting('reset_traffic_method', Plan::RESET_TRAFFIC_MONTHLY) === Plan::RESET_TRAFFIC_NEVER)
       || $user->expired_at === NULL
+      || self::resolveEffectiveResetMethod($user->plan) === Plan::RESET_TRAFFIC_NEVER
     ) {
       return null;
     }
 
-    $resetMethod = $user->plan->reset_traffic_method;
-
-    if ($resetMethod === Plan::RESET_TRAFFIC_FOLLOW_SYSTEM) {
-      $resetMethod = (int) admin_setting('reset_traffic_method', Plan::RESET_TRAFFIC_MONTHLY);
-    }
-
+    $resetMethod = self::resolveEffectiveResetMethod($user->plan);
     $now = Carbon::now(config('app.timezone'));
 
     return match ($resetMethod) {
@@ -116,6 +170,67 @@ class TrafficResetService
       Plan::RESET_TRAFFIC_YEARLY => $this->getNextYearlyReset($user, $now),
       default => null,
     };
+  }
+
+  /**
+   * Recompute next_reset_at for all users whose plan inherits the global reset policy (leaving explicit plan overrides intact).
+   */
+  public function recalculateInheritedSchedules(): int
+  {
+    $inheritedPlanIds = Plan::query()
+      ->whereNull('reset_traffic_method')
+      ->pluck('id')
+      ->all();
+    if (empty($inheritedPlanIds)) {
+      return 0;
+    }
+
+    $updated = 0;
+    User::whereIn('plan_id', $inheritedPlanIds)
+      ->with('plan')
+      ->orderBy('id')
+      ->chunkById(500, function ($users) use (&$updated) {
+        User::withoutEvents(function () use ($users, &$updated) {
+          foreach ($users as $user) {
+            $next = $this->calculateNextResetTime($user);
+            $nextTs = $next?->timestamp;
+            if ((int) ($user->next_reset_at ?? -1) !== (int) ($nextTs ?? -1) || ($user->next_reset_at === null) !== ($nextTs === null)) {
+              $user->next_reset_at = $nextTs;
+              $user->save();
+              $updated++;
+            }
+          }
+        });
+      });
+
+    return $updated;
+  }
+
+  /**
+   * Recompute next_reset_at for explicit user IDs (e.g., after bulk updates/unban).
+   */
+  public function recalculateForUsers(array $userIds): int
+  {
+    $ids = array_values(array_unique(array_filter(array_map('intval', $userIds))));
+    if (empty($ids)) {
+      return 0;
+    }
+
+    $updated = 0;
+    User::whereIn('id', $ids)
+      ->with('plan')
+      ->chunkById(500, function ($users) use (&$updated) {
+        User::withoutEvents(function () use ($users, &$updated) {
+          foreach ($users as $user) {
+            $next = $this->calculateNextResetTime($user);
+            $user->next_reset_at = $next?->timestamp;
+            $user->save();
+            $updated++;
+          }
+        });
+      });
+
+    return $updated;
   }
 
   /**
@@ -149,11 +264,12 @@ class TrafficResetService
     $nextMonthTarget = $from->copy()->startOfMonth()->addMonths(1)->day($resetDay)->setTime(...$resetTime);
     
     if ($nextMonthTarget->month !== ($from->month % 12) + 1) {
+      $tz = config('app.timezone');
       $nextMonth = ($from->month % 12) + 1;
       $nextYear = $from->year + ($from->month === 12 ? 1 : 0);
-      $lastDayOfNextMonth = Carbon::create($nextYear, $nextMonth, 1)->endOfMonth()->day;
+      $lastDayOfNextMonth = Carbon::create($nextYear, $nextMonth, 1, 0, 0, 0, $tz)->endOfMonth()->day;
       $targetDay = min($resetDay, $lastDayOfNextMonth);
-      $nextMonthTarget = Carbon::create($nextYear, $nextMonth, $targetDay)->setTime(...$resetTime);
+      $nextMonthTarget = Carbon::create($nextYear, $nextMonth, $targetDay, 0, 0, 0, $tz)->setTime(...$resetTime);
     }
     
     return $nextMonthTarget;
@@ -192,10 +308,11 @@ class TrafficResetService
     $nextYearTarget = $from->copy()->startOfYear()->addYears(1)->month($resetMonth)->day($resetDay)->setTime(...$resetTime);
     
     if ($nextYearTarget->month !== $resetMonth) {
+      $tz = config('app.timezone');
       $nextYear = $from->year + 1;
-      $lastDayOfMonth = Carbon::create($nextYear, $resetMonth, 1)->endOfMonth()->day;
+      $lastDayOfMonth = Carbon::create($nextYear, $resetMonth, 1, 0, 0, 0, $tz)->endOfMonth()->day;
       $targetDay = min($resetDay, $lastDayOfMonth);
-      $nextYearTarget = Carbon::create($nextYear, $resetMonth, $targetDay)->setTime(...$resetTime);
+      $nextYearTarget = Carbon::create($nextYear, $resetMonth, $targetDay, 0, 0, 0, $tz)->setTime(...$resetTime);
     }
     
     return $nextYearTarget;
@@ -231,11 +348,7 @@ class TrafficResetService
       return TrafficResetLog::TYPE_MANUAL;
     }
 
-    $resetMethod = $plan->reset_traffic_method;
-
-    if ($resetMethod === Plan::RESET_TRAFFIC_FOLLOW_SYSTEM) {
-      $resetMethod = (int) admin_setting('reset_traffic_method', Plan::RESET_TRAFFIC_MONTHLY);
-    }
+    $resetMethod = self::resolveEffectiveResetMethod($plan);
 
     return match ($resetMethod) {
       Plan::RESET_TRAFFIC_FIRST_DAY_MONTH => TrafficResetLog::TYPE_FIRST_DAY_MONTH,
@@ -274,14 +387,15 @@ class TrafficResetService
     $batchNumber = 1;
     $errors = [];
     $lastProcessedId = 0;
+    $nowTs = now()->timestamp;
 
     try {
       do {
-        $users = User::where('next_reset_at', '<=', time())
+        $users = User::where('next_reset_at', '<=', $nowTs)
           ->whereNotNull('next_reset_at')
           ->where('id', '>', $lastProcessedId)
-          ->where(function ($query) {
-            $query->where('expired_at', '>', time())
+          ->where(function ($query) use ($nowTs) {
+            $query->where('expired_at', '>', $nowTs)
               ->orWhereNull('expired_at');
           })
           ->where('banned', 0)
@@ -421,7 +535,7 @@ class TrafficResetService
       return false;
     }
 
-    return $this->performReset($user, TrafficResetLog::SOURCE_MANUAL);
+    return $this->performReset($user, TrafficResetLog::SOURCE_MANUAL, $metadata);
   }
 
   /**
@@ -429,10 +543,11 @@ class TrafficResetService
    */
   public function resetOverdueMonthlyUsers(): array
   {
-    $nowTs = time();
+    $startTime = microtime(true);
+    $nowTs = now()->timestamp;
     $tz = config('app.timezone');
     $now = Carbon::createFromTimestamp($nowTs, $tz);
-    $systemMethod = (int) admin_setting('reset_traffic_method', Plan::RESET_TRAFFIC_MONTHLY);
+    $systemMethod = self::resolveSystemResetMethod();
 
     $processed = 0;
     $resetCount = 0;
@@ -454,25 +569,34 @@ class TrafficResetService
             if (!$user->plan || $user->expired_at === null) {
               continue;
             }
-            $method = $user->plan->reset_traffic_method;
-            if ($method === Plan::RESET_TRAFFIC_FOLLOW_SYSTEM) {
-              $method = $systemMethod;
-            }
-            if (!in_array((int) $method, [Plan::RESET_TRAFFIC_FIRST_DAY_MONTH, Plan::RESET_TRAFFIC_MONTHLY], true)) {
+            $method = self::resolveEffectiveResetMethod($user->plan);
+            if (!in_array($method, [Plan::RESET_TRAFFIC_FIRST_DAY_MONTH, Plan::RESET_TRAFFIC_MONTHLY], true)) {
               continue;
             }
 
-            $baselineTs = $this->resolveLastResetTimestamp($user);
-            $baseline = Carbon::createFromTimestamp($baselineTs, $tz);
-            $dueBySchedule = $user->next_reset_at !== null && (int) $user->next_reset_at <= $nowTs;
-            $dueByMonth = match ((int) $method) {
-              Plan::RESET_TRAFFIC_FIRST_DAY_MONTH => $baseline->lt($now->copy()->startOfMonth()),
-              Plan::RESET_TRAFFIC_MONTHLY => $baseline->copy()->addMonthNoOverflow()->timestamp <= $nowTs,
-              default => false,
+            $isDue = function (User $candidate) use ($nowTs, $now, $tz): bool {
+              if (!$candidate->plan || $candidate->expired_at === null) {
+                return false;
+              }
+              $candMethod = self::resolveEffectiveResetMethod($candidate->plan);
+              if (!in_array($candMethod, [Plan::RESET_TRAFFIC_FIRST_DAY_MONTH, Plan::RESET_TRAFFIC_MONTHLY], true)) {
+                return false;
+              }
+              $dueBySchedule = $candidate->next_reset_at !== null && (int) $candidate->next_reset_at <= $nowTs;
+              if ($dueBySchedule) {
+                return true;
+              }
+              $baselineTs = $this->resolveLastResetTimestamp($candidate);
+              $baseline = Carbon::createFromTimestamp($baselineTs, $tz);
+              return match ($candMethod) {
+                Plan::RESET_TRAFFIC_FIRST_DAY_MONTH => $baseline->lt($now->copy()->startOfMonth()),
+                Plan::RESET_TRAFFIC_MONTHLY => $baseline->copy()->addMonthNoOverflow()->timestamp <= $nowTs,
+                default => false,
+              };
             };
 
-            if ($dueBySchedule || $dueByMonth) {
-              if ($this->performReset($user, TrafficResetLog::SOURCE_CRON)) {
+            if ($isDue($user)) {
+              if ($this->performReset($user, TrafficResetLog::SOURCE_CRON, [], $isDue)) {
                 $resetCount++;
               }
             } elseif ($user->next_reset_at === null) {
@@ -492,6 +616,7 @@ class TrafficResetService
       'total_processed' => $processed,
       'total_reset' => $resetCount,
       'error_count' => $errorCount,
+      'duration' => round(microtime(true) - $startTime, 2),
     ];
   }
 
@@ -531,6 +656,6 @@ class TrafficResetService
         ->timestamp;
     }
 
-    return (int) ($user->created_at ?: time());
+    return (int) ($user->created_at ?: now()->timestamp);
   }
 }

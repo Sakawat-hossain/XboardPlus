@@ -2,10 +2,13 @@
 
 namespace App\WebSocket;
 
+use App\Models\NodeSyncDelivery;
 use App\Models\Server;
+use App\Models\ServerMachine;
 use App\Services\DeviceStateService;
 use App\Services\DeviceSync;
 use App\Services\NodeRegistry;
+use App\Services\NodeSyncService;
 use App\Services\ServerService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -156,21 +159,145 @@ class NodeEventHandlers
     public static function pushFullSync(TcpConnection $conn, Server $node): void
     {
         $nodeId = (int) $node->id;
-
-        // Push config
+        $configDelivery = NodeSyncService::persistNodeDelivery($nodeId, 'sync.config');
         $config = ServerService::buildNodeConfig($node);
-        NodeRegistry::send($nodeId, 'sync.config', [
+        $configSent = NodeRegistry::send($nodeId, 'sync.config', [
             'config' => $config,
+            'revision' => $configDelivery->revision,
+            'delivery_id' => $configDelivery->id,
         ]);
+        $configDelivery->forceFill([
+            'status' => $configSent ? NodeSyncDelivery::STATUS_SOCKET_ACCEPTED : NodeSyncDelivery::STATUS_FAILED,
+            'published_at' => now()->timestamp,
+            'socket_accepted_at' => $configSent ? now()->timestamp : null,
+            'attempts' => 1,
+            'next_retry_at' => $configSent ? null : (now()->timestamp + 10),
+            'last_error' => $configSent ? null : 'Initial pushFullSync config send failed',
+        ])->save();
 
-        // Push users
+        $usersDelivery = NodeSyncService::persistNodeDelivery($nodeId, 'sync.users');
         $users = ServerService::getAvailableUsers($node)->toArray();
-        NodeRegistry::send($nodeId, 'sync.users', [
+        $usersSent = NodeRegistry::send($nodeId, 'sync.users', [
             'users' => $users,
+            'revision' => $usersDelivery->revision,
+            'delivery_id' => $usersDelivery->id,
         ]);
+        $usersDelivery->forceFill([
+            'status' => $usersSent ? NodeSyncDelivery::STATUS_SOCKET_ACCEPTED : NodeSyncDelivery::STATUS_FAILED,
+            'published_at' => now()->timestamp,
+            'socket_accepted_at' => $usersSent ? now()->timestamp : null,
+            'attempts' => 1,
+            'next_retry_at' => $usersSent ? null : (now()->timestamp + 10),
+            'last_error' => $usersSent ? null : 'Initial pushFullSync users send failed',
+        ])->save();
 
         Log::info("[WS] Full sync pushed to node#{$nodeId}", [
             'users' => count($users),
         ]);
+    }
+
+    /**
+     * Handle WebSocket traffic submission with durable report_id contract.
+     */
+    public static function handleTrafficReport(TcpConnection $conn, int $nodeId, array $data): void
+    {
+        $node = Server::find($nodeId);
+        if (!$node) {
+            return;
+        }
+        $traffic = is_array($data['traffic'] ?? null) ? $data['traffic'] : [];
+        $reportId = is_string($data['report_id'] ?? null) ? $data['report_id'] : null;
+        $sourceKey = !empty($conn->machineId) ? "machine:{$conn->machineId}:node:{$nodeId}" : "node:{$nodeId}";
+        $res = ServerService::processTraffic($node, $traffic, $reportId, $sourceKey);
+
+        NodeRegistry::send($nodeId, 'report.ack', [
+            'report_id' => $reportId,
+            'accepted' => (bool) ($res['accepted'] ?? false),
+            'duplicate' => (bool) ($res['duplicate'] ?? false),
+            'conflict' => (bool) ($res['conflict'] ?? false),
+        ]);
+    }
+
+    /**
+     * Handle node confirmation (sync.ack) after applying a revisioned sync frame.
+     */
+    public static function handleSyncAck(TcpConnection $conn, int $nodeId, array $data): void
+    {
+        $now = now()->timestamp;
+        $deliveryId = isset($data['delivery_id']) ? (int) $data['delivery_id'] : 0;
+        $revision = isset($data['revision']) ? (int) $data['revision'] : 0;
+        $status = strtolower((string) ($data['status'] ?? 'applied'));
+
+        $delivery = null;
+        if ($deliveryId > 0) {
+            $delivery = NodeSyncDelivery::where('id', $deliveryId)->where('node_id', $nodeId)->first();
+        }
+        if (!$delivery && $revision > 0) {
+            $delivery = NodeSyncDelivery::where('node_id', $nodeId)
+                ->where('revision', $revision)
+                ->orderByDesc('id')
+                ->first();
+        }
+
+        if ($status !== 'applied' && $status !== 'ok') {
+            if ($delivery) {
+                $attempts = (int) $delivery->attempts + 1;
+                $delivery->forceFill([
+                    'status' => NodeSyncDelivery::STATUS_FAILED,
+                    'attempts' => $attempts,
+                    'next_retry_at' => $now + min(300, 10 * (2 ** min($attempts - 1, 5))),
+                    'last_error' => substr((string) ($data['error'] ?? 'Node failed to apply update'), 0, 500),
+                ])->save();
+            }
+            return;
+        }
+
+        if ($delivery) {
+            $delivery->forceFill([
+                'status' => NodeSyncDelivery::STATUS_CONFIRMED,
+                'confirmed_at' => $now,
+                'socket_accepted_at' => $delivery->socket_accepted_at ?? $now,
+                'last_error' => null,
+            ])->save();
+
+            if ($delivery->user_id !== null) {
+                NodeSyncDelivery::where('node_id', $nodeId)
+                    ->where('user_id', $delivery->user_id)
+                    ->where('revision', '<', $delivery->revision)
+                    ->whereIn('status', [
+                        NodeSyncDelivery::STATUS_PENDING,
+                        NodeSyncDelivery::STATUS_PUBLISHED,
+                        NodeSyncDelivery::STATUS_SOCKET_ACCEPTED,
+                        NodeSyncDelivery::STATUS_FAILED,
+                    ])
+                    ->update([
+                        'status' => NodeSyncDelivery::STATUS_SUPERSEDED,
+                        'updated_at' => $now,
+                    ]);
+            }
+        } elseif ($revision > 0) {
+            NodeSyncDelivery::where('node_id', $nodeId)
+                ->where('revision', '<=', $revision)
+                ->whereIn('status', [
+                    NodeSyncDelivery::STATUS_PUBLISHED,
+                    NodeSyncDelivery::STATUS_SOCKET_ACCEPTED,
+                ])
+                ->update([
+                    'status' => NodeSyncDelivery::STATUS_CONFIRMED,
+                    'confirmed_at' => $now,
+                    'updated_at' => $now,
+                ]);
+        }
+
+        Server::where('id', $nodeId)->update([
+            'last_sync_success_at' => $now,
+            'supports_sync_ack' => true,
+        ]);
+        if (!empty($conn->machineId)) {
+            ServerMachine::where('id', (int) $conn->machineId)->update([
+                'last_sync_success_at' => $now,
+                'supports_sync_ack' => true,
+            ]);
+        }
     }
 }

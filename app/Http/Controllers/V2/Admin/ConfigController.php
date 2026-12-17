@@ -117,7 +117,10 @@ class ConfigController extends Controller
                 'app_url' => admin_setting('app_url'),
                 'subscribe_url' => admin_setting('subscribe_url'),
                 'try_out_plan_id' => (int) admin_setting('try_out_plan_id', 0),
-                'try_out_hour' => (int) admin_setting('try_out_hour', 1),
+                'try_out_hour' => (function () {
+                    $raw = admin_setting('try_out_hour', 1);
+                    return is_numeric($raw) ? (float) $raw : 1.0;
+                })(),
                 'tos_url' => admin_setting('tos_url'),
                 'currency' => admin_setting('currency', 'CNY'),
                 'currency_symbol' => admin_setting('currency_symbol', '¥'),
@@ -125,7 +128,7 @@ class ConfigController extends Controller
             ],
             'subscribe' => [
                 'plan_change_enable' => (bool) admin_setting('plan_change_enable', 1),
-                'reset_traffic_method' => (int) admin_setting('reset_traffic_method', 0),
+                'reset_traffic_method' => \App\Services\TrafficResetService::resolveSystemResetMethod(),
                 'surplus_enable' => (bool) admin_setting('surplus_enable', 1),
                 'new_order_event_id' => (int) admin_setting('new_order_event_id', 0),
                 'renew_order_event_id' => (int) admin_setting('renew_order_event_id', 0),
@@ -159,6 +162,17 @@ class ConfigController extends Controller
                 'email_encryption' => admin_setting('email_encryption'),
                 'email_from_address' => admin_setting('email_from_address'),
                 'remind_mail_enable' => (bool) admin_setting('remind_mail_enable', false),
+                'smart_reminder_enable' => (bool) admin_setting('smart_reminder_enable', false),
+                'smart_reminder_expire_7d' => (bool) admin_setting('smart_reminder_expire_7d', false),
+                'smart_reminder_expire_3d' => (bool) admin_setting('smart_reminder_expire_3d', false),
+                'smart_reminder_expire_24h' => (bool) admin_setting('smart_reminder_expire_24h', false),
+                'smart_reminder_traffic_80' => (bool) admin_setting('smart_reminder_traffic_80', false),
+                'smart_reminder_traffic_95' => (bool) admin_setting('smart_reminder_traffic_95', false),
+                'smart_reminder_traffic_exhausted' => (bool) admin_setting('smart_reminder_traffic_exhausted', false),
+                'smart_reminder_expired' => (bool) admin_setting('smart_reminder_expired', false),
+                'smart_reminder_max_per_run' => (int) admin_setting('smart_reminder_max_per_run', 200),
+                'smart_reminder_reserved_auth_slots' => (int) admin_setting('smart_reminder_reserved_auth_slots', 20),
+                'smart_reminder_support_url' => (string) admin_setting('smart_reminder_support_url', ''),
             ],
             'telegram' => [
                 'telegram_bot_enable' => (bool) admin_setting('telegram_bot_enable', 0),
@@ -196,6 +210,7 @@ class ConfigController extends Controller
                 'password_limit_enable' => (bool) admin_setting('password_limit_enable', 1),
                 'password_limit_count' => admin_setting('password_limit_count', 5),
                 'password_limit_expire' => admin_setting('password_limit_expire', 60),
+                'session_retention_days' => (int) admin_setting('session_retention_days', 90),
                 // 保持向后兼容
                 'recaptcha_enable' => (bool) admin_setting('captcha_enable', 0)
             ],
@@ -226,16 +241,36 @@ class ConfigController extends Controller
             'subscribe_template_surfboard' => 'surfboard',
         ];
 
+        $previousResetMethod = \App\Services\TrafficResetService::resolveSystemResetMethod();
+        $wasSmartReminderEnabled = (bool) admin_setting('smart_reminder_enable', false);
+
         foreach ($data as $k => $v) {
             if (isset($templateKeys[$k])) {
                 SubscribeTemplate::setContent($templateKeys[$k], $v);
                 continue;
+            }
+            if ($k === 'reset_traffic_method' && ($v === null || (is_string($v) && trim($v) === ''))) {
+                $v = \App\Models\Plan::RESET_TRAFFIC_MONTHLY;
             }
             if ($k == 'frontend_theme') {
                 $themeService = app(ThemeService::class);
                 $themeService->switch($v);
             }
             admin_setting([$k => $v]);
+        }
+
+        if (array_key_exists('reset_traffic_method', $data)) {
+            $newResetMethod = \App\Services\TrafficResetService::resolveSystemResetMethod();
+            if ($newResetMethod !== $previousResetMethod) {
+                app(\App\Services\TrafficResetService::class)->recalculateInheritedSchedules();
+            }
+        }
+
+        if (array_key_exists('smart_reminder_enable', $data)) {
+            $isEnabledNow = (bool) $data['smart_reminder_enable'];
+            if (!$wasSmartReminderEnabled && $isEnabledNow) {
+                admin_setting(['smart_reminder_enabled_at' => now()->timestamp]);
+            }
         }
 
         return $this->success(true);

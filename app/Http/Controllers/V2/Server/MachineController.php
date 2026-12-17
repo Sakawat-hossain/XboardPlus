@@ -3,17 +3,63 @@
 namespace App\Http\Controllers\V2\Server;
 
 use App\Http\Controllers\Controller;
+use App\Models\NodeEnrollmentToken;
+use App\Models\Server;
 use App\Models\ServerMachine;
 use App\Models\ServerMachineLoadHistory;
 use App\Services\ServerService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /**
  * machine controller
  */
 class MachineController extends Controller
 {
+    /**
+     * Exchange a short-lived single-use enrollment token for machine credentials.
+     */
+    public function enroll(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'machine_id' => 'required|integer|exists:v2_server_machine,id',
+            'enroll_token' => 'required|string|min:16|max:256',
+        ]);
+
+        $tokenHash = hash('sha256', (string) $data['enroll_token']);
+        $now = now()->timestamp;
+
+        $machineToken = DB::transaction(function () use ($data, $tokenHash, $now) {
+            $tokenRow = NodeEnrollmentToken::where('machine_id', (int) $data['machine_id'])
+                ->where('token_hash', $tokenHash)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$tokenRow || $tokenRow->used_at !== null || (int) $tokenRow->expires_at < $now) {
+                return null;
+            }
+
+            $machine = ServerMachine::where('id', (int) $data['machine_id'])->lockForUpdate()->first();
+            if (!$machine || !$machine->is_active) {
+                return null;
+            }
+
+            $tokenRow->forceFill(['used_at' => $now])->save();
+
+            return [
+                'machine_id' => $machine->id,
+                'token' => $machine->token,
+            ];
+        }, 3);
+
+        if ($machineToken === null) {
+            return response()->json(['message' => 'Enrollment token invalid, expired, or already used'], 403);
+        }
+
+        return response()->json($machineToken);
+    }
+
     /**
      * get nodes list for machine
      */
@@ -84,10 +130,27 @@ class MachineController extends Controller
             ];
         }
 
-        $machine->forceFill([
+        $machineUpdates = [
             'load_status' => $loadStatus,
             'last_seen_at' => $recordedAt,
-        ])->save();
+        ];
+        $agentVersion = $request->input('agent_version') ?? $request->header('X-XboardPlus-Agent-Version');
+        if (is_string($agentVersion) && $agentVersion !== '') {
+            $machineUpdates['agent_version'] = substr($agentVersion, 0, 64);
+        }
+        $capsHeader = (string) $request->header('X-XboardPlus-Capabilities', '');
+        $capsList = array_filter(array_map('trim', explode(',', strtolower($capsHeader))));
+        if (in_array('report_id', $capsList, true) || $request->boolean('supports_report_id')) {
+            $machineUpdates['supports_report_id'] = true;
+        }
+        if (in_array('sync_ack', $capsList, true) || $request->boolean('supports_sync_ack')) {
+            $machineUpdates['supports_sync_ack'] = true;
+        }
+        if (in_array('device_leases', $capsList, true) || $request->boolean('supports_device_leases') || $request->header('X-XboardPlus-Device-Leases') === '1') {
+            $machineUpdates['supports_device_leases'] = true;
+        }
+
+        $machine->forceFill($machineUpdates)->save();
 
         $historyData = [
             'machine_id' => $machine->id,

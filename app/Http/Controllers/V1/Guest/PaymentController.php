@@ -5,6 +5,7 @@ namespace App\Http\Controllers\V1\Guest;
 use App\Http\Controllers\Controller;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\PaymentLedger;
 use App\Models\User;
 use App\Services\OrderService;
 use App\Services\PaymentGuard;
@@ -37,9 +38,11 @@ class PaymentController extends Controller
             HookManager::call('payment.notify.verified', $verify);
 
             $payment = Payment::where('uuid', $uuid)->firstOrFail();
-            $lateCancelledNotice = null;
+            $adminNotice = null;
+            $callbackNo = (string) $verify['callback_no'];
+            $verifiedAmount = (int) $verify['total_amount'];
 
-            $handled = DB::transaction(function () use ($verify, $payment, $method, &$lateCancelledNotice) {
+            $handled = DB::transaction(function () use ($verify, $payment, $method, $callbackNo, $verifiedAmount, &$adminNotice) {
                 $order = Order::where('trade_no', $verify['trade_no'])->lockForUpdate()->first();
                 if (!$order) {
                     return false;
@@ -48,62 +51,132 @@ class PaymentController extends Controller
                 $expectedAmount = PaymentGuard::resolveExpectedAmount($order, $payment, (string) $method);
                 if ($expectedAmount === null) {
                     PaymentGuard::alertMismatch($order, $payment, 'uninitiated_or_mismatched_channel', [
-                        'callback_amount' => $verify['total_amount'],
+                        'callback_amount' => $verifiedAmount,
                     ]);
                     return false;
                 }
 
-                if ((int) $verify['total_amount'] !== $expectedAmount) {
+                if ($verifiedAmount !== $expectedAmount) {
                     PaymentGuard::alertMismatch($order, $payment, 'amount_mismatch', [
                         'expected_amount' => $expectedAmount,
-                        'callback_amount' => $verify['total_amount'],
+                        'callback_amount' => $verifiedAmount,
                     ]);
                     return false;
                 }
 
-                // Late callback on an already-cancelled order: credit wallet balance once idempotently.
-                if ((int) $order->status === Order::STATUS_CANCELLED) {
+                $now = now()->timestamp;
+                $fee = max(0, $expectedAmount - (int) $order->total_amount);
+                $status = (int) $order->status;
+
+                // Terminal cancelled state: either first-time late balance credit OR duplicate/conflicting second real payment.
+                if ($status === Order::STATUS_CANCELLED) {
                     if (!empty($order->callback_no)) {
-                        return true;
+                        return $this->recordTerminalCallback(
+                            $order,
+                            $payment,
+                            $callbackNo,
+                            $verifiedAmount,
+                            $expectedAmount,
+                            $fee,
+                            $now,
+                            $adminNotice
+                        );
                     }
+
                     $user = User::whereKey($order->user_id)->lockForUpdate()->first();
                     if (!$user) {
                         return false;
                     }
-                    if (!(new UserService())->addBalance($user->id, (int) $verify['total_amount'])) {
+                    if (!(new UserService())->addBalance($user->id, $verifiedAmount)) {
                         throw new \RuntimeException('Failed to credit late callback balance');
                     }
+
                     $order->payment_id = $payment->id;
-                    $order->callback_no = (string) $verify['callback_no'];
-                    $order->paid_at = time();
+                    $order->handling_amount = $fee;
+                    $order->callback_no = $callbackNo;
+                    $order->paid_at = $now;
                     $order->saveOrFail();
 
-                    $lateCancelledNotice = sprintf(
+                    PaymentLedger::create([
+                        'order_id' => $order->id,
+                        'trade_no' => $order->trade_no,
+                        'user_id' => $user->id,
+                        'payment_id' => $payment->id,
+                        'callback_no' => $callbackNo,
+                        'verified_amount' => $verifiedAmount,
+                        'expected_amount' => $expectedAmount,
+                        'handling_amount' => $fee,
+                        'balance_delta' => $verifiedAmount,
+                        'outcome' => PaymentLedger::OUTCOME_LATE_BALANCE_CREDIT,
+                        'reconciliation_status' => PaymentLedger::RECON_NONE,
+                        'notes' => 'Late callback on cancelled order credited once to wallet balance',
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+
+                    $adminNotice = sprintf(
                         "💳 已取消订单收到延迟付款，已自动退回账户余额\n订单：`%s`\n用户ID：`%d`\n入账金额：`%.2f`",
                         $order->trade_no,
                         $user->id,
-                        ((int) $verify['total_amount']) / 100
+                        $verifiedAmount / 100
                     );
                     return true;
                 }
 
-                if ((int) $order->payment_id !== (int) $payment->id) {
-                    $fee = max(0, $expectedAmount - (int) $order->total_amount);
+                // Completed, discounted, or processing with an already recorded callback_no: do not mutate order fields or fulfill again.
+                if (
+                    in_array($status, [Order::STATUS_COMPLETED, Order::STATUS_DISCOUNTED], true)
+                    || ($status === Order::STATUS_PROCESSING && !empty($order->callback_no))
+                ) {
+                    return $this->recordTerminalCallback(
+                        $order,
+                        $payment,
+                        $callbackNo,
+                        $verifiedAmount,
+                        $expectedAmount,
+                        $fee,
+                        $now,
+                        $adminNotice
+                    );
+                }
+
+                if ((int) $order->payment_id !== (int) $payment->id || (int) $order->handling_amount !== $fee) {
                     $order->payment_id = $payment->id;
                     $order->handling_amount = $fee;
                     $order->saveOrFail();
                 }
 
-                return $this->handle($order, $verify['callback_no']);
+                if (!$this->handle($order, $callbackNo)) {
+                    return false;
+                }
+
+                PaymentLedger::create([
+                    'order_id' => $order->id,
+                    'trade_no' => $order->trade_no,
+                    'user_id' => $order->user_id,
+                    'payment_id' => $payment->id,
+                    'callback_no' => $callbackNo,
+                    'verified_amount' => $verifiedAmount,
+                    'expected_amount' => $expectedAmount,
+                    'handling_amount' => $fee,
+                    'balance_delta' => 0,
+                    'outcome' => PaymentLedger::OUTCOME_FULFILLED,
+                    'reconciliation_status' => PaymentLedger::RECON_NONE,
+                    'notes' => 'Order fulfilled from verified payment callback',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+                return true;
             });
 
             if (!$handled) {
                 return $this->fail([422, 'Payment mismatch or fulfillment failed']);
             }
 
-            if ($lateCancelledNotice !== null) {
+            if ($adminNotice !== null) {
                 try {
-                    app(TelegramService::class)->sendDirectAdminAlert($lateCancelledNotice, 4);
+                    app(TelegramService::class)->sendDirectAdminAlert($adminNotice, 4);
                 } catch (\Throwable) {
                 }
             }
@@ -113,6 +186,85 @@ class PaymentController extends Controller
             Log::error($e);
             return $this->fail([500, 'fail']);
         }
+    }
+
+    private function recordTerminalCallback(
+        Order $order,
+        Payment $payment,
+        string $callbackNo,
+        int $verifiedAmount,
+        int $expectedAmount,
+        int $fee,
+        int $now,
+        ?string &$adminNotice
+    ): bool {
+        $sameCallback = ((string) $order->callback_no === $callbackNo && (int) $order->payment_id === (int) $payment->id);
+        if ($sameCallback) {
+            $exists = PaymentLedger::where('order_id', $order->id)
+                ->where('payment_id', $payment->id)
+                ->where('callback_no', $callbackNo)
+                ->where('outcome', PaymentLedger::OUTCOME_DUPLICATE_IGNORED)
+                ->exists();
+            if (!$exists) {
+                PaymentLedger::create([
+                    'order_id' => $order->id,
+                    'trade_no' => $order->trade_no,
+                    'user_id' => $order->user_id,
+                    'payment_id' => $payment->id,
+                    'callback_no' => $callbackNo,
+                    'verified_amount' => $verifiedAmount,
+                    'expected_amount' => $expectedAmount,
+                    'handling_amount' => $fee,
+                    'balance_delta' => 0,
+                    'outcome' => PaymentLedger::OUTCOME_DUPLICATE_IGNORED,
+                    'reconciliation_status' => PaymentLedger::RECON_NONE,
+                    'notes' => 'Idempotent duplicate callback ignored',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+            return true;
+        }
+
+        // Distinct second real payment against an already-settled/cancelled/discounted order -> flag for reconciliation.
+        $alreadyFlagged = PaymentLedger::where('order_id', $order->id)
+            ->where('payment_id', $payment->id)
+            ->where('callback_no', $callbackNo)
+            ->where('outcome', PaymentLedger::OUTCOME_RECONCILIATION_REQUIRED)
+            ->exists();
+        if (!$alreadyFlagged) {
+            PaymentLedger::create([
+                'order_id' => $order->id,
+                'trade_no' => $order->trade_no,
+                'user_id' => $order->user_id,
+                'payment_id' => $payment->id,
+                'callback_no' => $callbackNo,
+                'verified_amount' => $verifiedAmount,
+                'expected_amount' => $expectedAmount,
+                'handling_amount' => $fee,
+                'balance_delta' => 0,
+                'outcome' => PaymentLedger::OUTCOME_RECONCILIATION_REQUIRED,
+                'reconciliation_status' => PaymentLedger::RECON_PENDING,
+                'notes' => sprintf(
+                    'Second real payment detected (order status=%d, original payment_id=%d, original callback=%s)',
+                    (int) $order->status,
+                    (int) $order->payment_id,
+                    (string) $order->callback_no
+                ),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $adminNotice = sprintf(
+                "⚠️ 订单收到重复实付通知，需人工对账\n订单：`%s`\n通道：`%s` (#%d)\n新流水号：`%s`\n金额：`%.2f`",
+                $order->trade_no,
+                $payment->payment,
+                $payment->id,
+                $callbackNo,
+                $verifiedAmount / 100
+            );
+        }
+
+        return true;
     }
 
     private function handle(Order $order, string $callbackNo): bool

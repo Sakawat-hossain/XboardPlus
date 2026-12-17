@@ -1,11 +1,14 @@
 <?php
 namespace Tests\Feature;
+use App\Models\{Order, OrderCheckoutAttempt, Payment, PaymentLedger, Plan, User};
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\{Artisan, Cache, Http};
 use Tests\TestCase;
 
 class PaymentWebhookTest extends TestCase
 {
+    use RefreshDatabase;
     private function requestBody(array $event, string $header, string $prefix = ''): void
     {
         $body = " \n" . json_encode($event) . "\n";
@@ -106,5 +109,109 @@ class PaymentWebhookTest extends TestCase
         $plugin->setConfig(['mgate_app_secret'=>'test-secret']);
         $this->expectException(\App\Exceptions\ApiException::class);
         $plugin->pay([]);
+    }
+
+    public function test_late_cancelled_webhook_credits_balance_once_and_flags_second_payment_for_reconciliation(): void
+    {
+        $inviter = User::withoutEvents(fn () => User::create([
+            'email' => 'inviter@example.test',
+            'password' => bcrypt('secret'),
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
+        ]));
+        $user = User::withoutEvents(fn () => User::create([
+            'email' => 'payer@example.test',
+            'password' => bcrypt('secret'),
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
+            'invite_user_id' => $inviter->id,
+            'balance' => 0,
+        ]));
+        $plan = Plan::create([
+            'name' => 'Webhook Plan',
+            'transfer_enable' => 10,
+            'prices' => ['monthly' => 10],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+        ]);
+        \App\Models\Plugin::updateOrCreate(
+            ['code' => 'epay'],
+            [
+                'name' => 'EPay',
+                'version' => '1.0.0',
+                'type' => \App\Models\Plugin::TYPE_PAYMENT,
+                'is_enabled' => true,
+                'config' => json_encode([]),
+            ]
+        );
+        app(\App\Services\Plugin\PluginManager::class)->initializeEnabledPlugins();
+
+        $payment = Payment::create([
+            'uuid' => bin2hex(random_bytes(16)),
+            'payment' => 'EPay',
+            'name' => 'EPay Test',
+            'enable' => 1,
+            'config' => ['url' => 'https://epay.example.test', 'pid' => '1000', 'key' => 'test-secret'],
+        ]);
+        $order = Order::create([
+            'user_id' => $user->id,
+            'plan_id' => $plan->id,
+            'type' => Order::TYPE_NEW_PURCHASE,
+            'period' => 'monthly',
+            'trade_no' => 'TRD' . bin2hex(random_bytes(8)),
+            'total_amount' => 1000,
+            'invite_user_id' => $inviter->id,
+            'commission_balance' => 100,
+            'commission_status' => 1,
+            'status' => Order::STATUS_CANCELLED,
+        ]);
+        OrderCheckoutAttempt::create([
+            'user_id' => $user->id,
+            'trade_no' => $order->trade_no,
+            'payment_id' => $payment->id,
+            'idempotency_key' => hash('sha256', $order->trade_no . ':' . $payment->id),
+            'expected_amount' => 1000,
+            'state' => 'succeeded',
+        ]);
+
+        // Flush cache to verify DB OrderCheckoutAttempt fallback inside PaymentGuard.
+        Cache::flush();
+
+        $signEpay = function (string $gatewayTradeNo) use ($order): array {
+            $data = [
+                'pid' => '1000',
+                'out_trade_no' => $order->trade_no,
+                'trade_no' => $gatewayTradeNo,
+                'money' => '10.00',
+                'trade_status' => 'TRADE_SUCCESS',
+            ];
+            ksort($data);
+            $data['sign'] = md5(urldecode(http_build_query($data)) . 'test-secret');
+            $data['sign_type'] = 'MD5';
+            return $data;
+        };
+
+        $url = '/api/v1/guest/payment/notify/EPay/' . $payment->uuid;
+
+        // 1. Late webhook on cancelled order triggers single balance credit + PaymentLedger row.
+        $this->post($url, $signEpay('GW-CALLBACK-1'))->assertOk()->assertSee('success');
+        $this->assertSame(1000, (int) $user->fresh()->balance);
+        $this->assertSame('GW-CALLBACK-1', $order->fresh()->callback_no);
+        $this->assertSame(1, PaymentLedger::where('order_id', $order->id)->count());
+
+        // 2. Duplicate replay of exact same callback_no is idempotent (no second credit or reconciliation flag).
+        $this->post($url, $signEpay('GW-CALLBACK-1'))->assertOk()->assertSee('success');
+        $this->assertSame(1000, (int) $user->fresh()->balance);
+        $this->assertSame(1, PaymentLedger::where('order_id', $order->id)->count());
+
+        // 3. Second distinct real callback on terminal order is recorded for reconciliation instead of silent drop.
+        $this->post($url, $signEpay('GW-CALLBACK-2'))->assertOk()->assertSee('success');
+        $this->assertSame(1000, (int) $user->fresh()->balance);
+        $this->assertSame(2, PaymentLedger::where('order_id', $order->id)->count());
+        $this->assertTrue(PaymentLedger::where('callback_no', 'GW-CALLBACK-2')->firstOrFail()->reconciliation_required);
+
+        // 4. Commission payout MUST NOT run on cancelled orders even when commission_status == 1.
+        $this->assertSame(0, Artisan::call('check:commission'));
+        $this->assertSame(0, (int) $inviter->fresh()->commission_balance);
+        $this->assertSame(1, (int) $order->fresh()->commission_status);
     }
 }

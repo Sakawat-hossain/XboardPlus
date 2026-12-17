@@ -130,4 +130,9 @@ mkdir -p /www/storage/logs/supervisor /www/.docker/.data /data
 chown -R www:www /www/.docker/.data /www/storage /www/plugins 2>/dev/null || true
 chown redis:redis /data 2>/dev/null || true
 
+if [ -f /www/.env ] && grep -qE '^INSTALLED=(1|true)$' /www/.env; then
+    php /www/artisan xboardplus:verify-deployment || \
+        echo "[entrypoint] WARNING: deployment check reported issues." >&2
+fi
+
 exec "$@"

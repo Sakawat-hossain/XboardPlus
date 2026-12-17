@@ -51,7 +51,11 @@ class AdminRoute
                 $router->post('/save', [MailTemplateController::class, 'save']);
                 $router->post('/reset', [MailTemplateController::class, 'reset']);
                 $router->post('/test', [MailTemplateController::class, 'test']);
+                $router->post('/preview', [MailTemplateController::class, 'preview']);
             });
+
+            // Smart Reminders Preview
+            $router->post('/mail/smart-reminders/preview', [MailTemplateController::class, 'smartReminderPreview']);
 
             // Plan
             $router->group([
@@ -108,6 +112,7 @@ class AdminRoute
                 $router->get('/installCommand', [MachineController::class, 'installCommand']);
                 $router->get('/nodes', [MachineController::class, 'nodes']);
                 $router->get('/history', [MachineController::class, 'history']);
+                $router->get('/compatibility', [MachineController::class, 'compatibility']);
             });
 
             // Order
@@ -135,6 +140,8 @@ class AdminRoute
                 $router->post('/ban', [UserController::class, 'ban']);
                 $router->post('/resetSecret', [UserController::class, 'resetSecret']);
                 $router->post('/setInviteUser', [UserController::class, 'setInviteUser']);
+                $router->post('/resync', [UserController::class, 'resync']);
+                $router->get('/syncStatus', [UserController::class, 'syncStatus']);
                 $router->post('/destroy', [UserController::class, 'destroy']);
             });
 
@@ -246,6 +253,9 @@ class AdminRoute
                 $router->get('/getQueueMasters', '\\Laravel\\Horizon\\Http\\Controllers\\MasterSupervisorController@index');
                 $router->get('/getHorizonFailedJobs', [SystemController::class, 'getHorizonFailedJobs']);
                 $router->any('/getAuditLog', [SystemController::class, 'getAuditLog']);
+                $router->get('/dataHealth', [SystemController::class, 'dataHealth']);
+                $router->post('/dataHealth/pruneSessions', [SystemController::class, 'pruneSessions']);
+                $router->get('/nodeCompatibility', [SystemController::class, 'nodeCompatibility']);
             });
 
             // Update

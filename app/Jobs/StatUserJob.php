@@ -20,6 +20,7 @@ class StatUserJob implements ShouldQueue
     protected array $server;
     protected string $protocol;
     protected string $recordType;
+    protected ?int $recordAt = null;
 
     public $tries = 3;
     public $timeout = 60;
@@ -36,29 +37,28 @@ class StatUserJob implements ShouldQueue
     /**
      * Create a new job instance.
      */
-    public function __construct(array $server, array $data, string $protocol, string $recordType = 'd')
+    public function __construct(array $server, array $data, string $protocol, string $recordType = 'd', ?int $recordAt = null)
     {
         $this->onQueue('stat');
         $this->data = $data;
         $this->server = $server;
         $this->protocol = $protocol;
         $this->recordType = $recordType;
+        $this->recordAt = $recordAt;
     }
 
     public function handle(): void
     {
-        $recordAt = $this->recordType === 'm'
-            ? strtotime(date('Y-m-01'))
-            : strtotime(date('Y-m-d'));
+        $tz = (string) config('app.timezone', 'UTC');
+        $recordAt = $this->recordAt ?? ($this->recordType === 'm'
+            ? \Carbon\Carbon::now($tz)->startOfMonth()->timestamp
+            : \Carbon\Carbon::now($tz)->startOfDay()->timestamp);
 
-        foreach ($this->data as $uid => $v) {
-            try {
-                $this->processUserStat($uid, $v, $recordAt);
-            } catch (\Exception $e) {
-                Log::error('StatUserJob failed for user ' . $uid . ': ' . $e->getMessage());
-                throw $e;
+        DB::transaction(function () use ($recordAt) {
+            foreach ($this->data as $uid => $v) {
+                $this->processUserStat((int) $uid, $v, $recordAt);
             }
-        }
+        }, 3);
     }
 
     protected function processUserStat(int $uid, array $v, int $recordAt): void

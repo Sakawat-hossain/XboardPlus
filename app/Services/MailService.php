@@ -4,9 +4,11 @@ namespace App\Services;
 
 use App\Jobs\SendEmailJob;
 use App\Models\MailLog;
+use App\Models\MailReminderLog;
 use App\Models\MailTemplate;
 use App\Models\User;
-use App\Utils\CacheKey;
+use App\Support\MailTemplateParser;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Log;
@@ -14,31 +16,12 @@ use Illuminate\Support\Facades\Mail;
 
 class MailService
 {
-    // Render {{key}} / {{key|default}} placeholders.
-    private static function renderPlaceholders(string $template, array $vars): string
+    /**
+     * Render {{key}} and {{key | fallback}} placeholders via unified parser.
+     */
+    public static function renderPlaceholders(string $template, array $vars = [], bool $escapeHtml = true, bool $rawContentAllowed = false): string
     {
-        if ($template === '' || empty($vars)) {
-            return $template;
-        }
-
-        return (string) preg_replace_callback('/\{\{\s*([a-zA-Z0-9_.-]+)(?:\|([^}]*))?\s*\}\}/', function ($m) use ($vars) {
-            $key = $m[1] ?? '';
-            $default = array_key_exists(2, $m) ? trim((string) $m[2]) : null;
-
-            if (!array_key_exists($key, $vars) || $vars[$key] === null || $vars[$key] === '') {
-                return $default !== null ? $default : $m[0];
-            }
-
-            $value = $vars[$key];
-            if (is_bool($value)) {
-                return $value ? '1' : '0';
-            }
-            if (is_scalar($value)) {
-                return (string) $value;
-            }
-
-            return json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '';
-        }, $template);
+        return MailTemplateParser::render($template, $vars, $escapeHtml, $rawContentAllowed);
     }
 
     /**
@@ -56,33 +39,41 @@ class MailService
     }
 
     /**
-     * 分块处理用户提醒邮件
+     * 分块处理用户提醒邮件（使用 chunkById、原子去重、智能防重叠以及独立 queued/skipped 计数）
      */
-    public function processUsersInChunks(int $chunkSize, ?callable $progressCallback = null): array
+    public function processUsersInChunks(int $chunkSize, ?callable $progressCallback = null, ?int $windowSeconds = 3600): array
     {
         $statistics = [
             'processed_users' => 0,
             'expire_emails' => 0,
             'traffic_emails' => 0,
-            'errors' => 0,
+            'queued' => 0,
             'skipped' => 0,
+            'delivered' => 0,
+            'failed' => 0,
+            'errors' => 0,
         ];
 
-        User::select('id', 'email', 'expired_at', 'transfer_enable', 'u', 'd', 'remind_expire', 'remind_traffic')
+        $maxPerRun = max(1, (int) admin_setting('smart_reminder_max_per_run', 500));
+        $reservedAuth = max(0, (int) admin_setting('smart_reminder_reserved_auth_slots', 20));
+        $budget = max(0, $maxPerRun - $reservedAuth);
+
+        User::select('id', 'email', 'plan_id', 'expired_at', 'transfer_enable', 'u', 'd', 'remind_expire', 'remind_traffic', 'reset_count', 'last_reset_at', 'next_reset_at', 'banned')
+            ->with('plan')
             ->where(function ($query) {
                 $query->where('remind_expire', true)
                     ->orWhere('remind_traffic', true);
             })
             ->where('banned', false)
             ->whereNotNull('email')
-            ->chunk($chunkSize, function ($users) use (&$statistics, $progressCallback) {
-                $this->processUserChunk($users, $statistics);
+            ->orderBy('id')
+            ->chunkById($chunkSize, function ($users) use (&$statistics, $progressCallback, $budget, $windowSeconds) {
+                $this->processUserChunk($users, $statistics, $budget, $windowSeconds ?? 3600);
 
                 if ($progressCallback) {
                     $progressCallback();
                 }
 
-                // 定期清理内存
                 if ($statistics['processed_users'] % 2500 === 0) {
                     gc_collect_cycles();
                 }
@@ -94,117 +85,184 @@ class MailService
     /**
      * 处理用户块
      */
-    private function processUserChunk($users, array &$statistics): void
+    private function processUserChunk($users, array &$statistics, int $budget = 500, int $windowSeconds = 3600): void
     {
+        $smartEnabled = (bool) admin_setting('smart_reminder_enable', false);
+
         foreach ($users as $user) {
             try {
                 $statistics['processed_users']++;
-                $emailsSent = 0;
+                $dispatchedForUser = 0;
 
-                // 检查并发送过期提醒
-                if ($user->remind_expire && $this->shouldSendExpireRemind($user)) {
-                    $this->remindExpire($user);
-                    $statistics['expire_emails']++;
-                    $emailsSent++;
+                if ($statistics['queued'] >= $budget) {
+                    $statistics['skipped']++;
+                    continue;
                 }
 
-                // 检查并发送流量提醒
-                if ($user->remind_traffic && $this->shouldSendTrafficRemind($user)) {
-                    $this->remindTraffic($user);
-                    $statistics['traffic_emails']++;
-                    $emailsSent++;
+                // Prevent duplicate overlap when Smart Reminders handles expiration windows.
+                $smartExpireHandles = $smartEnabled && (bool) admin_setting('smart_reminder_expire_24h', false);
+                if (!$smartExpireHandles && $user->remind_expire && $this->shouldSendExpireRemind($user)) {
+                    $delay = $this->computeSlotDelay($statistics['queued'], $budget, $windowSeconds);
+                    if ($this->remindExpire($user, $delay)) {
+                        $statistics['expire_emails']++;
+                        $statistics['queued']++;
+                        $dispatchedForUser++;
+                    }
                 }
 
-                if ($emailsSent === 0) {
+                $smartTrafficHandles = $smartEnabled && (bool) admin_setting('smart_reminder_traffic_80', false);
+                if (!$smartTrafficHandles && $statistics['queued'] < $budget && $user->remind_traffic && $this->shouldSendTrafficRemind($user)) {
+                    $delay = $this->computeSlotDelay($statistics['queued'], $budget, $windowSeconds);
+                    if ($this->remindTraffic($user, $delay)) {
+                        $statistics['traffic_emails']++;
+                        $statistics['queued']++;
+                        $dispatchedForUser++;
+                    }
+                }
+
+                if ($dispatchedForUser === 0) {
                     $statistics['skipped']++;
                 }
-
             } catch (\Exception $e) {
                 $statistics['errors']++;
+                $statistics['failed']++;
 
                 Log::error('发送提醒邮件失败', [
                     'user_id' => $user->id,
                     'email' => $user->email,
-                    'error' => $e->getMessage()
+                    'error' => $e->getMessage(),
                 ]);
             }
         }
     }
 
-    /**
-     * 检查是否应该发送过期提醒
-     */
-    private function shouldSendExpireRemind(User $user): bool
+    private function computeSlotDelay(int $index, int $budget, int $windowSeconds): int
     {
-        if ($user->expired_at === NULL) {
-            return false;
+        if ($budget <= 1 || $windowSeconds <= 0) {
+            return 0;
         }
-        $expiredAt = $user->expired_at;
-        $now = time();
-        if (($expiredAt - 86400) < $now && $expiredAt > $now) {
-            return true;
-        }
-        return false;
+        return (int) floor(($index * $windowSeconds) / $budget);
     }
 
     /**
-     * 检查是否应该发送流量提醒
+     * 检查是否应该发送过期提醒（包含精确 24 小时边界）。
      */
-    private function shouldSendTrafficRemind(User $user): bool
+    public function shouldSendExpireRemind(User $user): bool
     {
-        if ($user->transfer_enable <= 0) {
+        if ($user->expired_at === null || (bool) $user->banned) {
+            return false;
+        }
+        $now = now()->timestamp;
+        $remaining = (int) $user->expired_at - $now;
+        return $remaining > 0 && $remaining <= 86400;
+    }
+
+    /**
+     * 检查是否应该发送流量提醒。
+     */
+    public function shouldSendTrafficRemind(User $user): bool
+    {
+        return $this->remindTrafficIsWarnValue($user->u ?? 0, $user->d ?? 0, $user->transfer_enable ?? 0)
+            && ($user->expired_at === null || (int) $user->expired_at > now()->timestamp);
+    }
+
+    public function remindTraffic(User $user, int $delaySeconds = 0): bool
+    {
+        if (!$user->remind_traffic || (bool) $user->banned) {
+            return false;
+        }
+        if (!$this->remindTrafficIsWarnValue($user->u ?? 0, $user->d ?? 0, $user->transfer_enable ?? 0)) {
+            return false;
+        }
+        if ((bool) admin_setting('smart_reminder_enable', false) && (bool) admin_setting('smart_reminder_traffic_80', false)) {
             return false;
         }
 
-        $usedBytes = $user->u + $user->d;
-        $usageRatio = $usedBytes / $user->transfer_enable;
+        $nowTs = now()->timestamp;
+        $cycleKey = 'legacy-traffic:' . (int) ($user->reset_count ?? 0) . ':' . (int) ($user->last_reset_at ?? 0);
 
-        // 流量使用超过80%时发送提醒
-        return $usageRatio >= 0.8;
-    }
+        try {
+            $log = MailReminderLog::create([
+                'user_id' => $user->id,
+                'rule' => 'remindTraffic',
+                'cycle_key' => $cycleKey,
+                'email' => $user->email,
+                'status' => MailReminderLog::STATUS_QUEUED,
+                'scheduled_for' => $nowTs + $delaySeconds,
+                'created_at' => $nowTs,
+                'updated_at' => $nowTs,
+            ]);
+        } catch (QueryException) {
+            return false;
+        }
 
-    public function remindTraffic(User $user)
-    {
-        if (!$user->remind_traffic)
-            return;
-        if (!$this->remindTrafficIsWarnValue($user->u, $user->d, $user->transfer_enable))
-            return;
-        $flag = CacheKey::get('LAST_SEND_EMAIL_REMIND_TRAFFIC', $user->id);
-        if (Cache::get($flag))
-            return;
-        if (!Cache::put($flag, 1, 24 * 3600))
-            return;
-
-        SendEmailJob::dispatch([
+        $vars = app(SmartReminderService::class)->buildTemplateVars($user, 'smartTraffic80', $nowTs);
+        $job = new SendEmailJob([
             'email' => $user->email,
             'subject' => __('The traffic usage in :app_name has reached 80%', [
-                'app_name' => admin_setting('app_name', 'XboardPlus')
+                'app_name' => admin_setting('app_name', 'XboardPlus'),
             ]),
             'template_name' => 'remindTraffic',
-            'template_value' => [
-                'name' => admin_setting('app_name', 'XboardPlus'),
-                'url' => admin_setting('app_url')
-            ]
-        ]);
+            'template_value' => $vars,
+            'reminder_log_id' => $log->id,
+            'reminder_user_id' => $user->id,
+            'reminder_rule' => 'remindTraffic',
+            'reminder_cycle_key' => $cycleKey,
+        ], 'send_email_remind');
+
+        if ($delaySeconds > 0) {
+            $job->delay($delaySeconds);
+        }
+        dispatch($job);
+        return true;
     }
 
-    public function remindExpire(User $user)
+    public function remindExpire(User $user, int $delaySeconds = 0): bool
     {
         if (!$this->shouldSendExpireRemind($user)) {
-            return;
+            return false;
+        }
+        if ((bool) admin_setting('smart_reminder_enable', false) && (bool) admin_setting('smart_reminder_expire_24h', false)) {
+            return false;
         }
 
-        SendEmailJob::dispatch([
+        $nowTs = now()->timestamp;
+        $cycleKey = 'legacy-exp:' . (int) $user->expired_at;
+
+        try {
+            $log = MailReminderLog::create([
+                'user_id' => $user->id,
+                'rule' => 'remindExpire',
+                'cycle_key' => $cycleKey,
+                'email' => $user->email,
+                'status' => MailReminderLog::STATUS_QUEUED,
+                'scheduled_for' => $nowTs + $delaySeconds,
+                'created_at' => $nowTs,
+                'updated_at' => $nowTs,
+            ]);
+        } catch (QueryException) {
+            return false;
+        }
+
+        $vars = app(SmartReminderService::class)->buildTemplateVars($user, 'smartExpire24h', $nowTs);
+        $job = new SendEmailJob([
             'email' => $user->email,
             'subject' => __('The service in :app_name is about to expire', [
-                'app_name' => admin_setting('app_name', 'XboardPlus')
+                'app_name' => admin_setting('app_name', 'XboardPlus'),
             ]),
             'template_name' => 'remindExpire',
-            'template_value' => [
-                'name' => admin_setting('app_name', 'XboardPlus'),
-                'url' => admin_setting('app_url')
-            ]
-        ]);
+            'template_value' => $vars,
+            'reminder_log_id' => $log->id,
+            'reminder_user_id' => $user->id,
+            'reminder_rule' => 'remindExpire',
+            'reminder_cycle_key' => $cycleKey,
+        ], 'send_email_remind');
+
+        if ($delaySeconds > 0) {
+            $job->delay($delaySeconds);
+        }
+        dispatch($job);
+        return true;
     }
 
     private function remindTrafficIsWarnValue($u, $d, $transfer_enable)
@@ -222,21 +280,6 @@ class MailService
         return true;
     }
 
-    /**
-     * 发送邮件
-     *
-     * @param array $params 包含邮件参数的数组，必须包含以下字段：
-     *   - email: 收件人邮箱地址
-     *   - subject: 邮件主题
-     *   - template_name: 邮件模板名称，例如 "welcome" 或 "password_reset"
-     *   - template_value: 邮件模板变量，一个关联数组，包含模板中需要替换的变量和对应的值
-     * @return array 包含邮件发送结果的数组，包含以下字段：
-     *   - email: 收件人邮箱地址
-     *   - subject: 邮件主题
-     *   - template_name: 邮件模板名称
-     *   - error: 如果邮件发送失败，包含错误信息；否则为 null
-     * @throws \InvalidArgumentException 如果 $params 参数缺少必要的字段，抛出此异常
-     */
     public static function sendEmail(array $params)
     {
         if (admin_setting('email_host')) {
@@ -257,10 +300,10 @@ class MailService
         $contentMode = is_array($templateValue) ? ($templateValue['content_mode'] ?? null) : null;
 
         if (is_array($vars) && !empty($vars)) {
-            $subject = self::renderPlaceholders((string) $subject, $vars);
+            $subject = self::renderPlaceholders((string) $subject, $vars, escapeHtml: false);
 
             if (is_array($templateValue) && isset($templateValue['content']) && is_string($templateValue['content'])) {
-                $templateValue['content'] = self::renderPlaceholders($templateValue['content'], $vars);
+                $templateValue['content'] = self::renderPlaceholders($templateValue['content'], $vars, escapeHtml: true, rawContentAllowed: true);
             }
         }
 
@@ -270,8 +313,6 @@ class MailService
 
         $params['template_value'] = $templateValue;
 
-        // Check for DB template override (cached to avoid per-email queries in bulk sends).
-        // Cache 'none' sentinel for templates that don't exist in DB.
         $cacheKey = "mail_template:{$templateName}";
         $cached = Cache::get($cacheKey);
         if ($cached === null) {
@@ -283,9 +324,10 @@ class MailService
 
         try {
             if ($dbTemplate) {
-                $renderVars = self::buildSafeVars($templateValue);
-                $renderedSubject = self::renderPlaceholders($dbTemplate->subject, $renderVars);
-                $renderedContent = self::renderPlaceholders($dbTemplate->content, $renderVars);
+                $plainVars = self::buildPlainVars(is_array($templateValue) ? $templateValue : []);
+                $safeVars = self::buildSafeVars(is_array($templateValue) ? $templateValue : []);
+                $renderedSubject = self::renderPlaceholders($dbTemplate->subject, $plainVars, escapeHtml: false);
+                $renderedContent = self::renderPlaceholders($dbTemplate->content, $safeVars, escapeHtml: true, rawContentAllowed: true);
                 $subject = $renderedSubject ?: $subject;
 
                 Mail::html($renderedContent, function ($message) use ($email, $subject) {
@@ -308,14 +350,32 @@ class MailService
             $error = $e->getMessage();
         }
         $log = [
-            'email' => $params['email'],
-            'subject' => $params['subject'],
+            'email' => $email,
+            'subject' => $subject,
             'template_name' => $params['template_name'],
             'error' => $error,
-            'config' => config('mail')
+            'config' => config('mail'),
         ];
         MailLog::create($log);
         return $log;
+    }
+
+    private static function buildPlainVars(array $templateValue): array
+    {
+        $plain = [];
+        if (isset($templateValue['vars']) && is_array($templateValue['vars'])) {
+            foreach ($templateValue['vars'] as $k => $v) {
+                if (is_scalar($v)) {
+                    $plain[(string) $k] = (string) $v;
+                }
+            }
+        }
+        foreach ($templateValue as $key => $value) {
+            if (is_scalar($value)) {
+                $plain[(string) $key] = (string) $value;
+            }
+        }
+        return $plain;
     }
 
     /**
@@ -324,14 +384,18 @@ class MailService
     private static function buildSafeVars(array $templateValue): array
     {
         $safe = [];
-        foreach ($templateValue as $key => $value) {
-            if (is_scalar($value)) {
-                $safe[$key] = e((string) $value);
+        if (isset($templateValue['vars']) && is_array($templateValue['vars'])) {
+            foreach ($templateValue['vars'] as $k => $v) {
+                if (is_scalar($v)) {
+                    $safe[(string) $k] = e((string) $v);
+                }
             }
         }
-        // 'content' may be pre-escaped text or admin-authored HTML.
-        // For text mode, apply nl2br so line breaks survive in DB templates
-        // (Blade templates handle this with {!! nl2br($content) !!}).
+        foreach ($templateValue as $key => $value) {
+            if (is_scalar($value)) {
+                $safe[(string) $key] = e((string) $value);
+            }
+        }
         if (isset($templateValue['content'])) {
             $content = (string) $templateValue['content'];
             $contentMode = $templateValue['content_mode'] ?? null;

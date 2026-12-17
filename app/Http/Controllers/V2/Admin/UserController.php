@@ -474,6 +474,7 @@ class UserController extends Controller
                 'password' => $request->input('password') ?? $email,
                 'plan_id' => $request->input('plan_id'),
                 'expired_at' => $request->input('expired_at'),
+                'device_limit' => $request->input('device_limit'),
             ]);
 
             if (!$user->save()) {
@@ -499,6 +500,7 @@ class UserController extends Controller
                 'password' => $request->input('password') ?? $email,
                 'plan_id' => $request->input('plan_id'),
                 'expired_at' => $request->input('expired_at'),
+                'device_limit' => $request->input('device_limit'),
             ];
         }
 
@@ -582,6 +584,7 @@ class UserController extends Controller
                 'password' => $request->input('password') ?? $email,
                 'plan_id' => $request->input('plan_id'),
                 'expired_at' => $request->input('expired_at'),
+                'device_limit' => $request->input('device_limit'),
             ];
         }
 
@@ -749,6 +752,64 @@ class UserController extends Controller
             return $this->fail([500, '处理失败']);
         }
         return $this->success(true);
+    }
+
+    public function resync(Request $request)
+    {
+        $data = $request->validate([
+            'id' => 'required|integer|exists:App\Models\User,id',
+        ]);
+        $user = User::findOrFail((int) $data['id']);
+        $groupIds = array_values(array_unique(array_filter([(int) $user->group_id])));
+        $deliveries = !empty($groupIds)
+            ? NodeSyncService::persistUserDeliveries((int) $user->id, $groupIds, $user->isAvailable() ? 'add' : 'remove')
+            : [];
+        $summary = NodeSyncService::deliverPending((int) $user->id);
+
+        return $this->success([
+            'user_id' => $user->id,
+            'queued' => count($deliveries),
+            'summary' => $summary,
+            'status' => $this->buildSyncStatus($user->id),
+        ]);
+    }
+
+    public function syncStatus(Request $request)
+    {
+        $userId = $request->filled('user_id') ? (int) $request->input('user_id') : null;
+        $nodeId = $request->filled('node_id') ? (int) $request->input('node_id') : null;
+        return $this->success($this->buildSyncStatus($userId, $nodeId));
+    }
+
+    protected function buildSyncStatus(?int $userId = null, ?int $nodeId = null): array
+    {
+        $base = \App\Models\NodeSyncDelivery::query()
+            ->when($userId !== null, fn ($q) => $q->where('user_id', $userId))
+            ->when($nodeId !== null, fn ($q) => $q->where('node_id', $nodeId));
+
+        $lastSuccess = (clone $base)
+            ->where('status', \App\Models\NodeSyncDelivery::STATUS_CONFIRMED)
+            ->max('confirmed_at');
+        $oldestPending = (clone $base)
+            ->whereIn('status', [
+                \App\Models\NodeSyncDelivery::STATUS_PENDING,
+                \App\Models\NodeSyncDelivery::STATUS_PUBLISHED,
+                \App\Models\NodeSyncDelivery::STATUS_SOCKET_ACCEPTED,
+                \App\Models\NodeSyncDelivery::STATUS_FAILED,
+            ])
+            ->min('created_at');
+
+        return [
+            'last_sync_success_at' => $lastSuccess ? (int) $lastSuccess : null,
+            'oldest_pending_change_at' => $oldestPending ? (int) $oldestPending : null,
+            'counts' => [
+                'pending' => (clone $base)->where('status', \App\Models\NodeSyncDelivery::STATUS_PENDING)->count(),
+                'published' => (clone $base)->where('status', \App\Models\NodeSyncDelivery::STATUS_PUBLISHED)->count(),
+                'socket_accepted' => (clone $base)->where('status', \App\Models\NodeSyncDelivery::STATUS_SOCKET_ACCEPTED)->count(),
+                'failed' => (clone $base)->where('status', \App\Models\NodeSyncDelivery::STATUS_FAILED)->count(),
+                'confirmed' => (clone $base)->where('status', \App\Models\NodeSyncDelivery::STATUS_CONFIRMED)->count(),
+            ],
+        ];
     }
 
     // Delete user and related data.

@@ -49,8 +49,17 @@ class UniProxyController extends Controller
         }
 
         $node = $this->getNodeInfo($request);
+        $reportId = $request->header('X-Report-Id') ?: (is_string($res['report_id'] ?? null) ? $res['report_id'] : null);
+        $machine = $request->attributes->get('machine_info');
+        $sourceKey = $machine ? ("machine:{$machine->id}:node:{$node->id}") : ("node:{$node->id}");
 
-        ServerService::processTraffic($node, $res);
+        $result = ServerService::processTraffic($node, $res, $reportId, $sourceKey);
+        if (!empty($result['conflict'])) {
+            return response()->json([
+                'message' => 'Traffic report conflict: different payload for the same report_id',
+                'report_id' => $reportId,
+            ], 409);
+        }
 
         return $this->success(true);
     }

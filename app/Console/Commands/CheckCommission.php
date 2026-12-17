@@ -36,6 +36,7 @@ class CheckCommission extends Command
     public function autoPayCommission(): void
     {
         $orderIds = Order::where('commission_status', 1)
+            ->where('status', Order::STATUS_COMPLETED)
             ->whereNotNull('invite_user_id')
             ->orderBy('id')
             ->pluck('id');
@@ -44,7 +45,12 @@ class CheckCommission extends Command
             try {
                 DB::transaction(function () use ($orderId) {
                     $order = Order::whereKey($orderId)->lockForUpdate()->first();
-                    if (!$order || (int) $order->commission_status !== 1 || !$order->invite_user_id) {
+                    if (
+                        !$order
+                        || (int) $order->status !== Order::STATUS_COMPLETED
+                        || (int) $order->commission_status !== 1
+                        || !$order->invite_user_id
+                    ) {
                         return;
                     }
 

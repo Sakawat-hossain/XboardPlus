@@ -70,4 +70,10 @@ class DeviceLeaseIntegrationTest extends \Illuminate\Foundation\Testing\TestCase
   foreach($processes as $process)$process->start();$codes=[];foreach($processes as $process)$codes[]=$process->wait();sort($codes);$this->assertSame([0,10],$codes);
   foreach($nodes as $i=>$node)app(DeviceLeaseService::class)->apply($node,'release',$user->id,'192.0.2.'.($i+1),$tokens[$i]);
  }
+ public function test_opaque_relay_and_legacy_snat_reject_limited_users():void{
+  [$user,$nodes]=$this->fixture();$s=app(DeviceLeaseService::class);$a=bin2hex(random_bytes(16));
+  $nodes[0]->forceFill(['protocol_settings'=>['device_identity'=>'opaque_relay']])->save();
+  $this->assertFalse($s->apply($nodes[0],'claim',$user->id,'203.0.113.10',$a));
+  $this->assertFalse($s->apply($nodes[1],'claim',$user->id,'0.0.0.0',$a));
+ }
 }

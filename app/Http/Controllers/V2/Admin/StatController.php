@@ -23,15 +23,21 @@ class StatController extends Controller
     }
     public function getOverride(Request $request)
     {
+        $windowSeconds = max(60, (int) config('xboardplus.online_window_seconds', 300));
+        $onlineDevicesCutoff = now()->subSeconds($windowSeconds);
+        $onlineUsersCutoff = now()->timestamp - $windowSeconds;
         // 获取在线节点数
         $onlineNodes = Server::all()->filter(function ($server) {
             return !!$server->is_online;
         })->count();
-        // 获取在线设备数和在线用户数
-        $onlineDevices = User::where('t', '>=', time() - 600)
-            ->sum('online_count');
-        $onlineUsers = User::where('t', '>=', time() - 600)
-            ->count();
+        // 获取在线设备数和在线用户数（统一对齐 300s 在线窗口）
+        $onlineDevices = (int) User::where(function ($query) use ($onlineDevicesCutoff, $onlineUsersCutoff) {
+            $query->where('last_online_at', '>=', $onlineDevicesCutoff)
+                ->orWhere(function ($q) use ($onlineUsersCutoff) {
+                    $q->whereNull('last_online_at')->where('t', '>=', $onlineUsersCutoff);
+                });
+        })->sum('online_count');
+        $onlineUsers = User::where('t', '>=', $onlineUsersCutoff)->count();
 
         // 获取今日流量统计
         $todayStart = strtotime('today');
@@ -62,10 +68,8 @@ class StatController extends Controller
                     ->count(),
                 'ticket_pending_total' => Ticket::where('status', 0)
                     ->count(),
-                'commission_pending_total' => Order::where('commission_status', 0)
-                    ->where('invite_user_id', '!=', NULL)
-                    ->whereNotIn('status', [0, 2])
-                    ->where('commission_balance', '>', 0)
+                'commission_pending_total' => Order::commissionEligible()
+                    ->where('commission_status', 0)
                     ->count(),
                 'day_income' => Order::where('created_at', '>=', strtotime(date('Y-m-d')))
                     ->where('created_at', '<', time())
@@ -265,16 +269,23 @@ class StatController extends Controller
         $todayStart = strtotime('today');
         $yesterdayStart = strtotime('-1 day', $todayStart);
 
+        $windowSeconds = max(60, (int) config('xboardplus.online_window_seconds', 300));
+        $onlineDevicesCutoff = now()->subSeconds($windowSeconds);
+        $onlineUsersCutoff = now()->timestamp - $windowSeconds;
+
         // 获取在线节点数
         $onlineNodes = Server::all()->filter(function ($server) {
             return !!$server->is_online;
         })->count();
 
-        // 获取在线设备数和在线用户数
-        $onlineDevices = User::where('t', '>=', time() - 600)
-            ->sum('online_count');
-        $onlineUsers = User::where('t', '>=', time() - 600)
-            ->count();
+        // 获取在线设备数和在线用户数（统一对齐 300s 在线窗口）
+        $onlineDevices = (int) User::where(function ($query) use ($onlineDevicesCutoff, $onlineUsersCutoff) {
+            $query->where('last_online_at', '>=', $onlineDevicesCutoff)
+                ->orWhere(function ($q) use ($onlineUsersCutoff) {
+                    $q->whereNull('last_online_at')->where('t', '>=', $onlineUsersCutoff);
+                });
+        })->sum('online_count');
+        $onlineUsers = User::where('t', '>=', $onlineUsersCutoff)->count();
 
         // 获取今日流量统计
         $todayTraffic = StatServer::where('record_at', '>=', $todayStart)
@@ -365,10 +376,8 @@ class StatController extends Controller
 
         // 获取待处理工单和佣金数据
         $ticketPendingTotal = Ticket::where('status', 0)->count();
-        $commissionPendingTotal = Order::where('commission_status', 0)
-            ->where('invite_user_id', '!=', NULL)
-            ->whereIn('status', [Order::STATUS_COMPLETED])
-            ->where('commission_balance', '>', 0)
+        $commissionPendingTotal = Order::commissionEligible()
+            ->where('commission_status', 0)
             ->count();
 
         return [
@@ -436,44 +445,49 @@ class StatController extends Controller
         ]);
 
         $type = $request->input('type');
-        $startDate = $request->input('start_time', strtotime('-7 days'));
-        $endDate = $request->input('end_time', time());
-        $previousStartDate = $startDate - ($endDate - $startDate);
+        $tz = (string) config('app.timezone', 'UTC');
+        $endDate = (int) $request->input('end_time', now()->timestamp);
+        $startDate = (int) $request->input('start_time', now()->subDays(7)->timestamp);
+        $previousStartDate = $startDate - max(1, ($endDate - $startDate));
         $previousEndDate = $startDate;
 
+        $currentStartIso = \Carbon\Carbon::createFromTimestamp($startDate, $tz)->toIso8601String();
+        $currentEndIso = \Carbon\Carbon::createFromTimestamp($endDate, $tz)->toIso8601String();
+        $comparisonStartIso = \Carbon\Carbon::createFromTimestamp($previousStartDate, $tz)->toIso8601String();
+        $comparisonEndIso = \Carbon\Carbon::createFromTimestamp($previousEndDate, $tz)->toIso8601String();
+
         if ($type === 'node') {
-            // Get node traffic data
             $currentData = StatServer::selectRaw('server_id as id, SUM(u + d) as value')
                 ->where('record_at', '>=', $startDate)
                 ->where('record_at', '<=', $endDate)
+                ->where('record_type', 'd')
                 ->groupBy('server_id')
                 ->orderBy('value', 'DESC')
                 ->limit(10)
                 ->get();
 
-            // Get previous period data for comparison
             $previousData = StatServer::selectRaw('server_id as id, SUM(u + d) as value')
                 ->where('record_at', '>=', $previousStartDate)
                 ->where('record_at', '<', $previousEndDate)
+                ->where('record_type', 'd')
                 ->whereIn('server_id', $currentData->pluck('id'))
                 ->groupBy('server_id')
                 ->get()
                 ->keyBy('id');
-
         } else {
-            // Get user traffic data
             $currentData = StatUser::selectRaw('user_id as id, SUM(u + d) as value')
                 ->where('record_at', '>=', $startDate)
                 ->where('record_at', '<=', $endDate)
+                ->where('record_type', 'd')
                 ->groupBy('user_id')
                 ->orderBy('value', 'DESC')
                 ->limit(10)
                 ->get();
 
-            // Get previous period data for comparison
             $previousData = StatUser::selectRaw('user_id as id, SUM(u + d) as value')
                 ->where('record_at', '>=', $previousStartDate)
                 ->where('record_at', '<', $previousEndDate)
+                ->where('record_type', 'd')
                 ->whereIn('user_id', $currentData->pluck('id'))
                 ->groupBy('user_id')
                 ->get()
@@ -487,22 +501,31 @@ class StatController extends Controller
             : User::whereIn('id', $ids)->pluck('email', 'id');
 
         foreach ($currentData as $data) {
-            $previousValue = isset($previousData[$data->id]) ? $previousData[$data->id]->value : 0;
-            $change = $previousValue > 0 ? round(($data->value - $previousValue) / $previousValue * 100, 1) : 0;
+            $value = (int) $data->value;
+            $previousValue = isset($previousData[$data->id]) ? (int) $previousData[$data->id]->value : 0;
+            $isZeroBaseline = $previousValue <= 0;
+            $change = !$isZeroBaseline ? round(($value - $previousValue) / $previousValue * 100, 1) : 0;
+            $growthMultiplier = !$isZeroBaseline ? round($value / $previousValue, 1) : null;
 
             $result[] = [
                 'id' => (string) $data->id,
                 'name' => $names[$data->id] ?? ($type === 'node' ? "Node {$data->id}" : "User {$data->id}"),
-                'value' => $data->value,
+                'value' => $value,
                 'previousValue' => $previousValue,
                 'change' => $change,
-                'timestamp' => date('c', $endDate)
+                'is_zero_baseline' => $isZeroBaseline,
+                'growth_multiplier' => $growthMultiplier,
+                'current_start' => $currentStartIso,
+                'current_end' => $currentEndIso,
+                'comparison_start' => $comparisonStartIso,
+                'comparison_end' => $comparisonEndIso,
+                'timestamp' => date('c', $endDate),
             ];
         }
 
         return [
             'timestamp' => date('c'),
-            'data' => $result
+            'data' => $result,
         ];
     }
 }

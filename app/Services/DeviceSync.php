@@ -114,14 +114,24 @@ class DeviceSync
     }
 
     /**
-     * Batch-sync device state to connected nodes using a single user query, in-memory group matching,
-     * and one Redis pipeline read—excluding legacy SNAT hidden relay parents.
+     * Batch-sync device state to connected nodes and return per-stage delivery counts.
+     *
+     * @return array{targeted: int, published: int, socket_accepted: int, failed: int, node_confirmed: int, delivery_ids: array<int,int>}
      */
-    public static function syncNodes(array $nodeIds, DeviceStateService $deviceStateService): int
+    public static function syncNodesDetailed(array $nodeIds, DeviceStateService $deviceStateService): array
     {
-        $nodeIds = array_values(array_unique(array_filter(array_map('intval', $nodeIds), fn(int $id) => $id > 0)));
+        $summary = [
+            'targeted' => 0,
+            'published' => 0,
+            'socket_accepted' => 0,
+            'failed' => 0,
+            'node_confirmed' => 0,
+            'delivery_ids' => [],
+        ];
+
+        $nodeIds = array_values(array_unique(array_filter(array_map('intval', $nodeIds), fn (int $id) => $id > 0)));
         if (empty($nodeIds)) {
-            return 0;
+            return $summary;
         }
 
         $allServers = Server::query()->get();
@@ -153,7 +163,7 @@ class DeviceSync
         }
 
         if (empty($targetNodes) || empty($allGroupIds)) {
-            return 0;
+            return $summary;
         }
 
         $users = User::toBase()
@@ -177,7 +187,7 @@ class DeviceSync
         }
 
         if (empty($allUserIds)) {
-            return 0;
+            return $summary;
         }
 
         if (!empty($legacyRelayIps)) {
@@ -196,10 +206,10 @@ class DeviceSync
             }
         }
 
-        $pushed = 0;
         foreach ($targetNodes as $entry) {
             /** @var Server $node */
             $node = $entry['node'];
+            $summary['targeted']++;
             $nodeDevices = [];
             foreach ($entry['groups'] as $gid) {
                 foreach ($usersByGroup[$gid] ?? [] as $uid) {
@@ -208,15 +218,60 @@ class DeviceSync
                     }
                 }
             }
+
+            $delivery = NodeSyncService::persistNodeDelivery((int) $node->id, 'sync.devices');
+            $summary['delivery_ids'][] = $delivery->id;
+
             if (NodeRegistry::get((int) $node->id) !== null) {
-                NodeRegistry::send((int) $node->id, 'sync.devices', [
+                $summary['published']++;
+                $accepted = NodeRegistry::send((int) $node->id, 'sync.devices', [
                     'users' => $nodeDevices,
+                    'revision' => $delivery->revision,
+                    'delivery_id' => $delivery->id,
                 ]);
-                $pushed++;
-                Log::debug("[WS] Pushed device state to node#{$node->id}: " . count($nodeDevices) . ' users');
+                if ($accepted) {
+                    $delivery->forceFill([
+                        'status' => \App\Models\NodeSyncDelivery::STATUS_SOCKET_ACCEPTED,
+                        'published_at' => now()->timestamp,
+                        'socket_accepted_at' => now()->timestamp,
+                    ])->save();
+                    $summary['socket_accepted']++;
+                    Log::debug("[WS] Pushed device state to node#{$node->id}: " . count($nodeDevices) . ' users');
+                } else {
+                    $delivery->forceFill([
+                        'status' => \App\Models\NodeSyncDelivery::STATUS_FAILED,
+                        'attempts' => 1,
+                        'next_retry_at' => now()->timestamp + 10,
+                        'last_error' => 'WebSocket send rejected',
+                    ])->save();
+                    $summary['failed']++;
+                }
+            } else {
+                $delivery->forceFill([
+                    'status' => \App\Models\NodeSyncDelivery::STATUS_FAILED,
+                    'attempts' => 1,
+                    'next_retry_at' => now()->timestamp + 10,
+                    'last_error' => 'Node socket not connected in registry',
+                ])->save();
+                $summary['failed']++;
             }
         }
 
-        return $pushed;
+        if (!empty($summary['delivery_ids'])) {
+            $summary['node_confirmed'] = \App\Models\NodeSyncDelivery::whereIn('id', $summary['delivery_ids'])
+                ->where('status', \App\Models\NodeSyncDelivery::STATUS_CONFIRMED)
+                ->count();
+        }
+
+        return $summary;
+    }
+
+    /**
+     * Batch-sync device state to connected nodes using a single user query, in-memory group matching,
+     * and one Redis pipeline read—excluding legacy SNAT hidden relay parents.
+     */
+    public static function syncNodes(array $nodeIds, DeviceStateService $deviceStateService): int
+    {
+        return self::syncNodesDetailed($nodeIds, $deviceStateService)['socket_accepted'];
     }
 }

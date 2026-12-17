@@ -77,6 +77,7 @@
     <script src="/assets/admin/locales/zh-CN.js"></script>
     <script src="/assets/admin/locales/ko-KR.js"></script>
   @endif
+  <script src="/assets/admin/plus-enhancements.js?v={{ urlencode($version) }}-{{ substr((string) @md5_file(public_path('assets/admin/plus-enhancements.js')), 0, 6) }}"></script>
 </head>
 
 <body>

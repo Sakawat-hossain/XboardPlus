@@ -16,6 +16,33 @@ class ServerController extends Controller
      */
     public function handshake(Request $request): JsonResponse
     {
+        $node = $request->attributes->get('node_info');
+        $machine = $request->attributes->get('machine_info');
+        $updates = [];
+        $agentVersion = $request->input('agent_version') ?? $request->header('X-XboardPlus-Agent-Version');
+        if (is_string($agentVersion) && $agentVersion !== '') {
+            $updates['agent_version'] = substr($agentVersion, 0, 64);
+        }
+        $capsHeader = (string) $request->header('X-XboardPlus-Capabilities', '');
+        $capsList = array_filter(array_map('trim', explode(',', strtolower($capsHeader))));
+        if (in_array('report_id', $capsList, true) || $request->boolean('supports_report_id')) {
+            $updates['supports_report_id'] = true;
+        }
+        if (in_array('sync_ack', $capsList, true) || $request->boolean('supports_sync_ack')) {
+            $updates['supports_sync_ack'] = true;
+        }
+        if (in_array('device_leases', $capsList, true) || $request->boolean('supports_device_leases') || $request->header('X-XboardPlus-Device-Leases') === '1') {
+            $updates['supports_device_leases'] = true;
+        }
+        if (!empty($updates)) {
+            if ($node) {
+                $node->forceFill($updates)->saveQuietly();
+            }
+            if ($machine) {
+                $machine->forceFill($updates)->saveQuietly();
+            }
+        }
+
         $websocket = ['enabled' => false];
 
         if ((bool) admin_setting('server_ws_enable', 1) && Cache::has(NodeWorker::HEARTBEAT_CACHE_KEY)) {
@@ -51,7 +78,16 @@ class ServerController extends Controller
 
         $traffic = $request->input('traffic');
         if (is_array($traffic) && !empty($traffic)) {
-            ServerService::processTraffic($node, $traffic);
+            $reportId = $request->input('report_id') ?? $request->header('X-Report-Id');
+            $machine = $request->attributes->get('machine_info');
+            $sourceKey = $machine ? ("machine:{$machine->id}:node:{$node->id}") : ("node:{$node->id}");
+            $result = ServerService::processTraffic($node, $traffic, is_string($reportId) ? $reportId : null, $sourceKey);
+            if (!empty($result['conflict'])) {
+                return response()->json([
+                    'message' => 'Traffic report conflict: different payload for the same report_id',
+                    'report_id' => $reportId,
+                ], 409);
+            }
         }
 
         if ($request->has('alive')) {

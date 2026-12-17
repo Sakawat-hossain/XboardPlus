@@ -39,9 +39,7 @@ class OrderController extends Controller
         $orderModel = Order::with('plan:id,name');
 
         if ($request->boolean('is_commission')) {
-            $orderModel->whereNotNull('invite_user_id')
-                ->whereNotIn('status', [0, 2])
-                ->where('commission_balance', '>', 0);
+            $orderModel->commissionEligible();
         }
 
         $this->applyFiltersAndSorts($request, $orderModel);
@@ -179,6 +177,9 @@ class OrderController extends Controller
         if (!$order) {
             return $this->fail([400202, '订单不存在']);
         }
+        if (isset($params['commission_status']) && in_array((int) $params['commission_status'], [1, 2], true) && (int) $order->status !== Order::STATUS_COMPLETED) {
+            return $this->fail([422, '仅已完成的订单可结算佣金']);
+        }
         if ($order->status !== 0)
             return $this->fail([400, '只能对待支付的订单进行操作']);
 
@@ -195,6 +196,9 @@ class OrderController extends Controller
             ->first();
         if (!$order) {
             return $this->fail([400202, '订单不存在']);
+        }
+        if (isset($params['commission_status']) && in_array((int) $params['commission_status'], [1, 2], true) && (int) $order->status !== Order::STATUS_COMPLETED) {
+            return $this->fail([422, '仅已完成的订单可结算佣金']);
         }
         if ($order->status !== 0)
             return $this->fail([400, '只能对待支付的订单进行操作']);
@@ -216,6 +220,9 @@ class OrderController extends Controller
             ->first();
         if (!$order) {
             return $this->fail([400202, '订单不存在']);
+        }
+        if (isset($params['commission_status']) && in_array((int) $params['commission_status'], [1, 2], true) && (int) $order->status !== Order::STATUS_COMPLETED) {
+            return $this->fail([422, '仅已完成的订单可结算佣金']);
         }
 
         try {
@@ -242,12 +249,13 @@ class OrderController extends Controller
         }
 
         $userService = new UserService();
-        if ($userService->isNotCompleteOrderByUserId($user->id)) {
-            return $this->fail([400, '该用户还有待支付的订单，无法分配']);
-        }
-
         try {
             DB::beginTransaction();
+            $user = User::lockForUpdate()->findOrFail($user->id);
+            if ($userService->isNotCompleteOrderByUserId($user->id)) {
+                DB::rollBack();
+                return $this->fail([400, '该用户还有待支付的订单，无法分配']);
+            }
             $order = new Order();
             $orderService = new OrderService($order);
             $order->user_id = $user->id;
@@ -261,7 +269,7 @@ class OrderController extends Controller
                 $order->type = Order::TYPE_RESET_TRAFFIC;
             } else if ($user->plan_id !== NULL && $order->plan_id !== $user->plan_id) {
                 $order->type = Order::TYPE_UPGRADE;
-            } else if ($user->expired_at > time() && $order->plan_id == $user->plan_id) {
+            } else if (($user->expired_at === null || $user->expired_at > now()->timestamp) && $order->plan_id == $user->plan_id) {
                 $order->type = Order::TYPE_RENEWAL;
             } else {
                 $order->type = Order::TYPE_NEW_PURCHASE;

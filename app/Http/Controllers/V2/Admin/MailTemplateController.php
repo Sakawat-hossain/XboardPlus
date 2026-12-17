@@ -67,7 +67,8 @@ class MailTemplateController extends Controller
             return $this->fail([404, '模板不存在']);
         }
 
-        $errors = MailTemplate::validateContent($params['name'], $params['content']);
+        $subjectErrors = MailTemplate::validateSubject($params['name'], $params['subject']);
+        $errors = array_merge($subjectErrors, MailTemplate::validateContent($params['name'], $params['content']));
         if (!empty($errors)) {
             return $this->fail([422, implode('; ', $errors)]);
         }
@@ -130,6 +131,44 @@ class MailTemplateController extends Controller
         }
     }
 
+    public function preview(Request $request)
+    {
+        $params = $request->validate([
+            'name' => 'required|string',
+            'subject' => 'required|string|max:255',
+            'content' => 'required|string',
+            'vars' => 'nullable|array',
+        ]);
+
+        $meta = MailTemplate::getMeta($params['name']);
+        if (!$meta) {
+            return $this->fail([404, '模板不存在']);
+        }
+
+        $errors = array_merge(
+            MailTemplate::validateSubject($params['name'], $params['subject']),
+            MailTemplate::validateContent($params['name'], $params['content'])
+        );
+
+        $sampleVars = array_merge(
+            $this->getTestVars($params['name']),
+            is_array($params['vars'] ?? null) ? $params['vars'] : []
+        );
+
+        return $this->success([
+            'valid' => empty($errors),
+            'errors' => $errors,
+            'subject' => \App\Support\MailTemplateParser::render($params['subject'], $sampleVars, false),
+            'content' => \App\Support\MailTemplateParser::render($params['content'], $sampleVars, true, false),
+        ]);
+    }
+
+    public function smartReminderPreview(Request $request)
+    {
+        $limit = max(1, min(100, (int) $request->input('limit', 20)));
+        return $this->success(app(\App\Services\SmartReminderService::class)->preview($limit));
+    }
+
     private function getTestSubject(string $name): string
     {
         $appName = admin_setting('app_name', 'XboardPlus');
@@ -139,6 +178,13 @@ class MailTemplateController extends Controller
             'remindExpire' => "{$appName} - 到期提醒测试",
             'remindTraffic' => "{$appName} - 流量提醒测试",
             'mailLogin' => "{$appName} - 登录链接测试",
+            'smartExpire7d' => "{$appName} - 7天到期智能提醒测试",
+            'smartExpire3d' => "{$appName} - 3天到期智能提醒测试",
+            'smartExpire24h' => "{$appName} - 24小时到期智能提醒测试",
+            'smartTraffic80' => "{$appName} - 80%流量智能提醒测试",
+            'smartTraffic95' => "{$appName} - 95%流量智能提醒测试",
+            'smartTrafficExhausted' => "{$appName} - 流量耗尽智能提醒测试",
+            'smartExpired' => "{$appName} - 订阅过期智能提醒测试",
             default => "{$appName} - 邮件测试",
         };
     }
@@ -147,6 +193,20 @@ class MailTemplateController extends Controller
     {
         $appName = admin_setting('app_name', 'XboardPlus');
         $appUrl = admin_setting('app_url', 'https://example.com');
+        $smartDefaults = [
+            'name' => $appName,
+            'url' => $appUrl,
+            'plan_name' => '标准月付套餐',
+            'expired_at' => '2027-04-01 12:00',
+            'remaining_days' => '3',
+            'usage_percent' => '80%',
+            'used_traffic' => '80 GB',
+            'total_traffic' => '100 GB',
+            'next_reset_at' => '2027-04-01 00:00',
+            'renewal_url' => $appUrl . '/#/plan',
+            'replacement_plan' => '升级版套餐',
+            'support_url' => $appUrl . '/#/ticket',
+        ];
 
         return match ($name) {
             'verify' => [
@@ -159,20 +219,13 @@ class MailTemplateController extends Controller
                 'content' => '这是一封测试通知邮件。',
                 'url' => $appUrl,
             ],
-            'remindExpire' => [
-                'name' => $appName,
-                'url' => $appUrl,
-            ],
-            'remindTraffic' => [
-                'name' => $appName,
-                'url' => $appUrl,
-            ],
+            'remindExpire', 'remindTraffic' => $smartDefaults,
             'mailLogin' => [
                 'name' => $appName,
                 'link' => $appUrl . '/login?token=test-token',
                 'url' => $appUrl,
             ],
-            default => ['name' => $appName, 'url' => $appUrl],
+            default => $smartDefaults,
         };
     }
 
@@ -185,15 +238,24 @@ class MailTemplateController extends Controller
             'remindExpire' => "{$appName} - 服务即将到期",
             'remindTraffic' => "{$appName} - 流量使用提醒",
             'mailLogin' => "{$appName} - 邮件登录",
+            'smartExpire7d' => "{$appName} - 您的订阅将在 7 天内到期",
+            'smartExpire3d' => "{$appName} - 您的订阅将在 3 天内到期",
+            'smartExpire24h' => "{$appName} - 您的订阅将在 24 小时内到期",
+            'smartTraffic80' => "{$appName} - 流量使用已达 80%",
+            'smartTraffic95' => "{$appName} - 流量使用已达 95%",
+            'smartTrafficExhausted' => "{$appName} - 流量已耗尽提醒",
+            'smartExpired' => "{$appName} - 您的订阅已过期",
             default => "{$appName}",
         };
     }
 
     private function getDefaultContent(string $name): string
     {
-        $theme = 'default';
-        $viewName = "mail.{$theme}.{$name}";
+        if (str_starts_with($name, 'smart')) {
+            return self::hardcodedDefault($name);
+        }
 
+        $theme = 'default';
         try {
             $viewPath = resource_path("views/mail/{$theme}/{$name}.blade.php");
             if (file_exists($viewPath)) {
@@ -267,9 +329,16 @@ HTML;
         return match ($name) {
             'verify' => $layout('邮箱验证码', '您的验证码是：{{code}}，请在 5 分钟内进行验证。如果该验证码不为您本人申请，请无视。'),
             'notify' => $layout('网站通知', '{{content}}'),
-            'remindExpire' => $layout('服务到期提醒', '您的服务即将在24小时内到期，如需继续使用请及时续费。'),
-            'remindTraffic' => $layout('流量使用提醒', '您的流量使用已达到80%，请注意流量使用情况。'),
+            'remindExpire' => $layout('服务到期提醒', '您的订阅 {{plan_name}} 将于 {{expired_at}} 到期（距今不足24小时），请及时续费。下次流量重置：{{next_reset_at | 无}}。'),
+            'remindTraffic' => $layout('流量使用提醒', '您的套餐 {{plan_name}} 已使用 {{usage_percent}}（{{used_traffic}} / {{total_traffic}}）。下次重置：{{next_reset_at | 无}}。'),
             'mailLogin' => $layout('登入到{{name}}', '您正在登入到{{name}}, 请在 5 分钟内点击下方链接进行登入。如果您未授权该登入请求，请无视。<a href="{{link}}">{{link}}</a>'),
+            'smartExpire7d' => $layout('订阅将在 7 天内到期', '您的套餐 {{plan_name}} 将于 {{expired_at}} 到期（剩余 {{remaining_days}} 天）。下次重置：{{next_reset_at | 无}}。替代套餐：{{replacement_plan | 无}}。<br><a href="{{renewal_url}}">处理订阅</a>'),
+            'smartExpire3d' => $layout('订阅将在 3 天内到期', '您的套餐 {{plan_name}} 将于 {{expired_at}} 到期（剩余 {{remaining_days}} 天）。替代套餐：{{replacement_plan | 无}}。<br><a href="{{renewal_url}}">立即续费或更换套餐</a>'),
+            'smartExpire24h' => $layout('订阅将在 24 小时内到期', '您的套餐 {{plan_name}} 将于 {{expired_at}} 到期。下次重置：{{next_reset_at | 无}}。<br><a href="{{renewal_url}}">前往续费</a>'),
+            'smartTraffic80' => $layout('流量使用已达 80%', '您的套餐 {{plan_name}} 已使用 {{usage_percent}}（{{used_traffic}} / {{total_traffic}}）。下次流量重置：{{next_reset_at | 无}}。<br><a href="{{renewal_url}}">查看订阅</a>'),
+            'smartTraffic95' => $layout('流量使用已达 95%', '您的套餐 {{plan_name}} 已使用 {{usage_percent}}（{{used_traffic}} / {{total_traffic}}）。下次流量重置：{{next_reset_at | 无}}。<br><a href="{{renewal_url}}">重置或升级</a>'),
+            'smartTrafficExhausted' => $layout('流量已耗尽提醒', '您的套餐 {{plan_name}} 周期流量已耗尽（{{used_traffic}} / {{total_traffic}}）。下次流量重置：{{next_reset_at | 无}}。<br><a href="{{renewal_url}}">购买重置包或升级</a>'),
+            'smartExpired' => $layout('订阅已过期', '您的套餐 {{plan_name}} 已于 {{expired_at}} 过期。推荐套餐：{{replacement_plan | 无}}，客服：{{support_url | 无}}。<br><a href="{{renewal_url}}">恢复订阅</a>'),
             default => $layout('通知', '{{content}}'),
         };
     }

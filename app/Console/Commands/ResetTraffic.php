@@ -177,8 +177,9 @@ class ResetTraffic extends Command
     foreach ($nullUsers as $user) {
       try {
         $nextResetTime = $this->trafficResetService->calculateNextResetTime($user);
-        if ($nextResetTime) {
-          $user->next_reset_at = $nextResetTime->timestamp;
+        $nextTs = $nextResetTime?->timestamp;
+        if ($user->next_reset_at !== $nextTs) {
+          $user->next_reset_at = $nextTs;
           $user->save();
           $fixedCount++;
         }
@@ -226,8 +227,9 @@ class ResetTraffic extends Command
     foreach ($allUsers as $user) {
       try {
         $nextResetTime = $this->trafficResetService->calculateNextResetTime($user);
-        if ($nextResetTime) {
-          $user->next_reset_at = $nextResetTime->timestamp;
+        $nextTs = $nextResetTime?->timestamp;
+        if ($user->next_reset_at !== $nextTs) {
+          $user->next_reset_at = $nextTs;
           $user->save();
           $fixedCount++;
         }

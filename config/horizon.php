@@ -198,7 +198,7 @@ return [
             ],
             'notification' => [
                 'connection' => 'redis',
-                'queue' => ['send_email', 'send_telegram', 'send_email_mass'],
+                'queue' => ['send_email', 'send_telegram', 'send_email_mass', 'send_email_remind'],
                 'balance' => 'auto',
                 'autoScalingStrategy' => 'size',
                 'minProcesses' => 1,

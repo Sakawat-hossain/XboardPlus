@@ -2,10 +2,12 @@
 
 namespace App\WebSocket;
 
+use App\Models\NodeSyncDelivery;
 use App\Models\Server;
 use App\Models\ServerMachine;
 use App\Services\DeviceStateService;
 use App\Services\NodeRegistry;
+use App\Services\NodeSyncService;
 use App\Services\ServerService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -30,6 +32,8 @@ class NodeWorker
         'node.status' => [NodeEventHandlers::class, 'handleNodeStatus'],
         'report.devices' => [NodeEventHandlers::class, 'handleDeviceReport'],
         'request.devices' => [NodeEventHandlers::class, 'handleDeviceRequest'],
+        'report.traffic' => [NodeEventHandlers::class, 'handleTrafficReport'],
+        'sync.ack' => [NodeEventHandlers::class, 'handleSyncAck'],
     ];
 
     public function __construct(string $host, int $port)
@@ -200,6 +204,23 @@ class NodeWorker
         NodeRegistry::add($nodeId, $conn);
         Cache::put("node_ws_alive:{$nodeId}", true, 86400);
 
+        $nodeUpdates = [];
+        if (is_string($params['agent_version'] ?? null) && $params['agent_version'] !== '') {
+            $nodeUpdates['agent_version'] = substr($params['agent_version'], 0, 64);
+        }
+        if (($params['sync_ack'] ?? null) === '1') {
+            $nodeUpdates['supports_sync_ack'] = true;
+        }
+        if (($params['report_id'] ?? null) === '1') {
+            $nodeUpdates['supports_report_id'] = true;
+        }
+        if (($params['device_leases'] ?? null) === '1') {
+            $nodeUpdates['supports_device_leases'] = true;
+        }
+        if (!empty($nodeUpdates)) {
+            $node->forceFill($nodeUpdates)->saveQuietly();
+        }
+
         app(DeviceStateService::class)->clearAllNodeDevices($nodeId);
 
         Log::debug("[WS] Node#{$nodeId} connected", [
@@ -213,6 +234,7 @@ class NodeWorker
         ]));
 
         NodeEventHandlers::pushFullSync($conn, $node);
+        NodeSyncService::deliverPending(nodeId: $nodeId);
     }
 
     /**
@@ -240,13 +262,35 @@ class NodeWorker
 
         $nodes = ServerService::getMachineNodes($machine);
 
-        $machine->forceFill(['last_seen_at' => now()->timestamp])->saveQuietly();
+        $machineFields = ['last_seen_at' => now()->timestamp];
+        $nodeCapabilities = [];
+        if (is_string($params['agent_version'] ?? null) && $params['agent_version'] !== '') {
+            $ver = substr($params['agent_version'], 0, 64);
+            $machineFields['agent_version'] = $ver;
+            $nodeCapabilities['agent_version'] = $ver;
+        }
+        if (($params['sync_ack'] ?? null) === '1') {
+            $machineFields['supports_sync_ack'] = true;
+            $nodeCapabilities['supports_sync_ack'] = true;
+        }
+        if (($params['report_id'] ?? null) === '1') {
+            $machineFields['supports_report_id'] = true;
+            $nodeCapabilities['supports_report_id'] = true;
+        }
+        if (($params['device_leases'] ?? null) === '1') {
+            $machineFields['supports_device_leases'] = true;
+            $nodeCapabilities['supports_device_leases'] = true;
+        }
+        $machine->forceFill($machineFields)->saveQuietly();
         NodeRegistry::addMachine($machineId, $conn);
 
         // 把同一个连接注册到该机器下所有节点
         $nodeIds = [];
         $deviceService = app(DeviceStateService::class);
         foreach ($nodes as $node) {
+            if (!empty($nodeCapabilities)) {
+                $node->forceFill($nodeCapabilities)->saveQuietly();
+            }
             NodeRegistry::add($node->id, $conn);
             Cache::put("node_ws_alive:{$node->id}", true, 86400);
             $deviceService->clearAllNodeDevices($node->id);
@@ -271,9 +315,10 @@ class NodeWorker
             ],
         ]));
 
-        // 为每个节点推送完整同步
+        // 为每个节点推送完整同步并补推待确认投递
         foreach ($nodes as $node) {
             NodeEventHandlers::pushFullSync($conn, $node);
+            NodeSyncService::deliverPending(nodeId: (int) $node->id);
         }
     }
 
@@ -413,7 +458,30 @@ class NodeWorker
                 return;
             }
 
+            $deliveryId = isset($data['delivery_id']) ? (int) $data['delivery_id'] : 0;
             $sent = NodeRegistry::send((int) $nodeId, $event, $data);
+            if ($deliveryId > 0) {
+                $delivery = NodeSyncDelivery::find($deliveryId);
+                if ($delivery) {
+                    if ($sent) {
+                        if ($delivery->status !== NodeSyncDelivery::STATUS_CONFIRMED) {
+                            $delivery->forceFill([
+                                'status' => NodeSyncDelivery::STATUS_SOCKET_ACCEPTED,
+                                'socket_accepted_at' => now()->timestamp,
+                                'last_error' => null,
+                            ])->save();
+                        }
+                    } else {
+                        $attempts = (int) $delivery->attempts + 1;
+                        $delivery->forceFill([
+                            'status' => NodeSyncDelivery::STATUS_FAILED,
+                            'attempts' => $attempts,
+                            'next_retry_at' => now()->timestamp + min(300, 10 * (2 ** min($attempts - 1, 5))),
+                            'last_error' => 'WebSocket send rejected',
+                        ])->save();
+                    }
+                }
+            }
             if ($sent) {
                 Log::debug("[WS] Pushed {$event} to node#{$nodeId}");
             }

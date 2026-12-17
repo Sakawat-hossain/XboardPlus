@@ -141,4 +141,32 @@ class SystemController extends Controller
         ]);
     }
 
+    public function dataHealth(Request $request)
+    {
+        $days = $request->filled('days') ? (int) $request->input('days') : null;
+        return $this->success(app(\App\Services\DataHealthService::class)->summary($days));
+    }
+
+    public function pruneSessions(Request $request)
+    {
+        $params = $request->validate([
+            'days' => 'nullable|integer|min:1|max:3650',
+            'dry_run' => 'nullable|boolean',
+        ]);
+        $days = isset($params['days']) ? (int) $params['days'] : null;
+        $dryRun = array_key_exists('dry_run', $params) ? (bool) $params['dry_run'] : true;
+
+        $result = app(\App\Services\DataHealthService::class)->pruneSessions(
+            $days,
+            $dryRun,
+            $request->user()?->id,
+            (string) ($request->ip() ?: '127.0.0.1')
+        );
+        return $this->success($result);
+    }
+
+    public function nodeCompatibility()
+    {
+        return $this->success(app(\App\Services\DataHealthService::class)->nodeCompatibility());
+    }
 }

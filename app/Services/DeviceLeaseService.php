@@ -55,13 +55,30 @@ LUA;
         if (!in_array($operation,['claim','renew','release'],true) || !preg_match('/\A[a-f0-9]{32}\z/',$leaseId)) return false;
         $limit=0;
         if ($operation !== 'release') {
-            if (DeviceSync::isHiddenRelayParent($node)) {
-                return true;
-            }
             $user ??= User::find($userId);
             $groups=array_map('strval',$node->group_ids ?? []);
             if (!$node->enabled || !$user || !$user->isAvailable() || !in_array((string)$user->group_id,$groups,true)) return false;
             $limit=max(0,(int)$user->device_limit);
+
+            // Fail closed for limited accounts when client source IP cannot be reliably identified.
+            if ($limit > 0) {
+                if ($ip === '0.0.0.0' || $ip === '::') {
+                    return false;
+                }
+                if ((bool) data_get($node->protocol_settings, 'opaque_relay', false)
+                    || data_get($node->protocol_settings, 'device_identity') === 'opaque_relay') {
+                    return false;
+                }
+                $legacyRelayIps = DeviceSync::getLegacyRelayIps();
+                if (!empty($legacyRelayIps) && in_array($ip, $legacyRelayIps, true)) {
+                    return false;
+                }
+            }
+
+            if (DeviceSync::isHiddenRelayParent($node)) {
+                // Hidden backend behind an enforcing proxy edge validates availability/group without claiming a duplicate lease slot.
+                return true;
+            }
         }
         // Braces keep all keys in one Redis Cluster hash slot for this user.
         $base='device_lease:{'.$userId.'}';

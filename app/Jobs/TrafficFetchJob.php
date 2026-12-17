@@ -2,50 +2,52 @@
 
 namespace App\Jobs;
 
-use App\Models\User;
+use App\Services\TrafficReportService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Redis;
+use Illuminate\Support\Str;
 
 class TrafficFetchJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
     protected $data;
     protected $server;
     protected $protocol;
     protected $timestamp;
-    public $tries = 1;
-    public $timeout = 20;
+    protected string $receiptKey;
 
-    public function __construct(array $server, array $data, $protocol, int $timestamp)
+    public $tries = 3;
+    public $timeout = 30;
+
+    public function __construct(array $server, array $data, $protocol, int $timestamp, ?string $receiptKey = null)
     {
         $this->onQueue('traffic_fetch');
         $this->server = $server;
         $this->data = $data;
-        $this->protocol = $protocol;
+        $this->protocol = (string) $protocol;
         $this->timestamp = $timestamp;
+        $this->receiptKey = $receiptKey ?: (string) Str::uuid();
     }
 
-    public function handle(): void
+    public function backoff(): array
     {
-        $userIds = array_keys($this->data);
+        return [5, 15, 30];
+    }
 
-        foreach ($this->data as $uid => $v) {
-            User::where('id', $uid)
-                ->incrementEach(
-                    [
-                        'u' => $v[0] * $this->server['rate'],
-                        'd' => $v[1] * $this->server['rate'],
-                    ],
-                    ['t' => time()]
-                );
-        }
-
-        if (!empty($userIds)) {
-            Redis::sadd('traffic:pending_check', ...$userIds);
-        }
+    public function handle(?callable $redisEnqueue = null): void
+    {
+        $key = $this->receiptKey ?: ('legacy-job-' . sha1(json_encode([$this->server['id'] ?? 0, $this->protocol, $this->timestamp, $this->data])));
+        app(TrafficReportService::class)->applyLegacyFetchJob(
+            $key,
+            $this->server,
+            $this->data,
+            $this->protocol,
+            $this->timestamp,
+            $redisEnqueue
+        );
     }
 }

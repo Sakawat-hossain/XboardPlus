@@ -14,7 +14,8 @@ class CleanupOnlineStatus extends Command
 
     public function handle(): void
     {
-        $cutoff = now()->subMinutes(10);
+        $window = max(60, (int) config('xboardplus.online_window_seconds', 300));
+        $cutoff = now()->subSeconds($window);
         $affected = 0;
 
         User::where('online_count', '>', 0)

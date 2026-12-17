@@ -124,4 +124,65 @@ class LinuxRuntimeTest extends \Illuminate\Foundation\Testing\TestCase
         $this->assertSame([0,10],$codes);
         $this->assertSame(1,User::where('is_admin',1)->count());
     }
+
+    public function test_idempotent_report_id_replay_and_node_sync_retry_on_mysql_redis(): void
+    {
+        $this->assertSame(0, Artisan::call('migrate:fresh', ['--force' => true]));
+
+        $group = new \App\Models\ServerGroup();
+        $group->name = 'Int Group';
+        $group->save();
+
+        $user = User::withoutEvents(fn () => User::create([
+            'email' => 'durable-int@example.test',
+            'password' => bcrypt('integration-password'),
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
+            'group_id' => $group->id,
+            'expired_at' => time() + 3600,
+            'transfer_enable' => 1073741824,
+            'u' => 0,
+            'd' => 0,
+        ]));
+        $server = Server::create([
+            'name' => 'durable-node',
+            'type' => 'vless',
+            'host' => '127.0.0.1',
+            'port' => 24443,
+            'server_port' => 24443,
+            'rate' => 2,
+            'group_ids' => [(string) $group->id],
+            'enabled' => true,
+        ]);
+        $token = bin2hex(random_bytes(24));
+        admin_setting(['server_token' => $token, 'server_ws_enable' => 0]);
+
+        $reportId = 'int-rep-' . bin2hex(random_bytes(8));
+        $payload = [
+            'token' => $token,
+            'node_id' => $server->id,
+            'report_id' => $reportId,
+            'traffic' => [(string) $user->id => [1000, 2000]],
+        ];
+
+        // First submission + queue processing applies 2x rate once.
+        $this->postJson('/api/v2/server/report', $payload)->assertOk();
+        $this->assertSame(0, Artisan::call('queue:work', ['--queue' => 'traffic_fetch', '--once' => true, '--tries' => 1]));
+        $this->assertSame(2000, (int) $user->fresh()->u);
+        $this->assertSame(4000, (int) $user->fresh()->d);
+
+        // Identical replay adds 0 bytes; conflicting payload returns 409.
+        $this->postJson('/api/v2/server/report', $payload)->assertOk();
+        $this->assertSame(2000, (int) $user->fresh()->u);
+
+        $conflict = $payload;
+        $conflict['traffic'] = [(string) $user->id => [9999, 2000]];
+        $this->postJson('/api/v2/server/report', $conflict)->assertStatus(409);
+
+        // Durable node sync retry over Redis marks delivery published when node is WS-alive.
+        \App\Services\NodeSyncService::persistUserDeliveries($user->id, [$group->id], 'add');
+        Cache::put("node_ws_alive:{$server->id}", true, 60);
+        $summary = \App\Services\NodeSyncService::deliverPending($user->id);
+        $this->assertSame(1, $summary['published']);
+    }
 }

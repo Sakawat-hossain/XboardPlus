@@ -2,7 +2,6 @@
 
 namespace App\Jobs;
 
-use App\Models\User;
 use App\Services\NodeSyncService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -14,8 +13,8 @@ class NodeUserSyncJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public $tries = 2;
-    public $timeout = 10;
+    public $tries = 3;
+    public $timeout = 15;
 
     public function __construct(
         private readonly int $userId,
@@ -25,21 +24,13 @@ class NodeUserSyncJob implements ShouldQueue
         $this->onQueue('node_sync');
     }
 
+    public function backoff(): array
+    {
+        return [5, 15, 30];
+    }
+
     public function handle(): void
     {
-        $user = User::find($this->userId);
-
-        if ($this->action === 'updated' || $this->action === 'created') {
-            if ($this->oldGroupId) {
-                NodeSyncService::notifyUserRemovedFromGroup($this->userId, $this->oldGroupId);
-            }
-            if ($user) {
-                NodeSyncService::notifyUserChanged($user);
-            }
-        } elseif ($this->action === 'deleted') {
-            if ($this->oldGroupId) {
-                NodeSyncService::notifyUserRemovedFromGroup($this->userId, $this->oldGroupId);
-            }
-        }
+        NodeSyncService::deliverPending($this->userId);
     }
 }

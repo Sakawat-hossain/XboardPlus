@@ -5,8 +5,11 @@ use App\Models\CommissionLog;
 use App\Models\Order;
 use App\Models\Server;
 use App\Models\Stat;
+use App\Models\StatReconciliation;
 use App\Models\StatServer;
 use App\Models\StatUser;
+use App\Models\TrafficReport;
+use App\Models\TrafficReportChunk;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -47,8 +50,9 @@ class StatisticalService
         $startAt = $this->startAt;
         $endAt = $this->endAt;
         if (!$startAt || !$endAt) {
-            $startAt = strtotime(date('Y-m-d'));
-            $endAt = strtotime('+1 day', $startAt);
+            $tz = (string) config('app.timezone', 'UTC');
+            $startAt = Carbon::now($tz)->startOfDay()->timestamp;
+            $endAt = Carbon::now($tz)->startOfDay()->addDay()->timestamp;
         }
         $data = [];
         $data['order_count'] = Order::where('created_at', '>=', $startAt)
@@ -76,11 +80,92 @@ class StatisticalService
             ->where('created_at', '<', $endAt)
             ->whereNotNull('invite_user_id')
             ->count();
-        $data['transfer_used_total'] = StatServer::where('created_at', '>=', $startAt)
-            ->where('created_at', '<', $endAt)
+        $data['transfer_used_total'] = StatServer::where('record_at', '>=', $startAt)
+            ->where('record_at', '<', $endAt)
+            ->where('record_type', 'd')
             ->select(DB::raw('SUM(u) + SUM(d) as total'))
             ->value('total') ?? 0;
         return $data;
+    }
+
+    /**
+     * Reconcile daily raw server totals against rate-adjusted user totals and durable receipts.
+     */
+    public function reconcileDailyTraffic(?int $recordAt = null): StatReconciliation
+    {
+        $tz = (string) config('app.timezone', 'UTC');
+        $recordAt = $recordAt !== null
+            ? TrafficReportService::panelStartOfDay($recordAt)
+            : Carbon::now($tz)->subDay()->startOfDay()->timestamp;
+
+        $rawServerTotal = (int) (StatServer::where('record_at', $recordAt)
+            ->where('record_type', 'd')
+            ->select(DB::raw('COALESCE(SUM(u), 0) + COALESCE(SUM(d), 0) as total'))
+            ->value('total') ?? 0);
+
+        $ratedUserTotal = (int) (StatUser::where('record_at', $recordAt)
+            ->where('record_type', 'd')
+            ->select(DB::raw('COALESCE(SUM(u), 0) + COALESCE(SUM(d), 0) as total'))
+            ->value('total') ?? 0);
+
+        $reports = TrafficReport::where('accounting_date', $recordAt)->get();
+        $completedReports = $reports->where('status', TrafficReport::STATUS_COMPLETED);
+        $incompleteReports = $reports->where('status', '!=', TrafficReport::STATUS_COMPLETED)->count();
+
+        $receiptRawTotal = (int) $completedReports->sum(fn ($r) => (int) $r->raw_u + (int) $r->raw_d);
+        $receiptRatedTotal = (int) $completedReports->sum(fn ($r) => (int) $r->rated_u + (int) $r->rated_d);
+        $expectedRatedFromRaw = (int) $completedReports->sum(
+            fn ($r) => (int) round(((int) $r->raw_u + (int) $r->raw_d) * (float) $r->server_rate)
+        );
+
+        $reportIds = $completedReports->pluck('id')->all();
+        $entryCount = 0;
+        if (!empty($reportIds)) {
+            $chunks = TrafficReportChunk::whereIn('traffic_report_id', $reportIds)->get(['payload']);
+            foreach ($chunks as $chunk) {
+                $entryCount += is_array($chunk->payload) ? count($chunk->payload) : 0;
+            }
+        }
+        // Each rounded user entry with a fractional server rate can introduce up to 2 bytes (u + d) rounding variance vs aggregate raw * rate.
+        $toleranceBytes = max(2, $entryCount * 2);
+
+        $diffRaw = $rawServerTotal - $receiptRawTotal;
+        $diffRated = $ratedUserTotal - $receiptRatedTotal;
+        $diffCross = abs($ratedUserTotal - $expectedRatedFromRaw);
+
+        $notes = [];
+        if ($incompleteReports > 0) {
+            $notes[] = "Incomplete receipts: {$incompleteReports}";
+        }
+        if ($diffRaw !== 0) {
+            $notes[] = "Raw server total mismatch ({$diffRaw} bytes)";
+        }
+        if ($diffRated !== 0) {
+            $notes[] = "Rated user total vs receipts mismatch ({$diffRated} bytes)";
+        }
+        if ($diffCross > $toleranceBytes) {
+            $notes[] = "Cross-table raw*rate mismatch ({$diffCross} > tolerance {$toleranceBytes})";
+        }
+
+        $flagged = !empty($notes);
+        $now = now()->timestamp;
+
+        return StatReconciliation::updateOrCreate(
+            ['record_at' => $recordAt],
+            [
+                'raw_server_total' => $rawServerTotal,
+                'receipt_raw_total' => $receiptRawTotal,
+                'rated_user_total' => $ratedUserTotal,
+                'receipt_rated_total' => $receiptRatedTotal,
+                'diff_raw' => $diffRaw,
+                'diff_rated' => $diffRated,
+                'tolerance_bytes' => $toleranceBytes,
+                'flagged' => $flagged,
+                'notes' => empty($notes) ? null : implode('; ', $notes),
+                'updated_at' => $now,
+                'created_at' => $now,
+            ]
+        );
     }
 
     /**
@@ -292,8 +377,16 @@ class StatisticalService
                     ->where('record_type', 'd');
             }
         )
-            ->withSum('stats as u', 'u') // 预加载 u 的总和
-            ->withSum('stats as d', 'd') // 预加载 d 的总和
+            ->withSum(['stats as u' => function ($query) use ($startAt, $endAt) {
+                $query->where('record_at', '>=', $startAt)
+                    ->where('record_at', '<', $endAt)
+                    ->where('record_type', 'd');
+            }], 'u')
+            ->withSum(['stats as d' => function ($query) use ($startAt, $endAt) {
+                $query->where('record_at', '>=', $startAt)
+                    ->where('record_at', '<', $endAt)
+                    ->where('record_type', 'd');
+            }], 'd')
             ->get()
             ->map(function ($item) {
                 return [
@@ -344,6 +437,7 @@ class StatisticalService
         ])
             ->where('record_at', '>=', $this->startAt)
             ->where('record_at', '<', $this->endAt)
+            ->where('record_type', 'd')
             ->groupBy('user_id')
             ->orderBy('total', 'DESC')
             ->limit($limit)
@@ -368,6 +462,7 @@ class StatisticalService
         ])
             ->where('record_at', '>=', $this->startAt)
             ->where('record_at', '<', $this->endAt)
+            ->where('record_type', 'd')
             ->groupBy('server_id', 'server_type')
             ->orderBy('total', 'DESC')
             ->limit($limit)

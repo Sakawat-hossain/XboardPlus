@@ -71,6 +71,9 @@ class NodeRegistry
         if (!$conn) {
             return false;
         }
+        if (method_exists($conn, 'getStatus') && $conn->getStatus() !== TcpConnection::STATUS_ESTABLISHED) {
+            return false;
+        }
 
         // Machine-mode connections multiplex multiple node IDs through the same
         // socket, so node-scoped events must carry node_id for the client mux.
@@ -83,9 +86,15 @@ class NodeRegistry
             'data' => $data,
             'timestamp' => time(),
         ]);
+        if ($payload === false) {
+            return false;
+        }
 
-        $conn->send($payload);
-        return true;
+        try {
+            return $conn->send($payload) !== false;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**
@@ -120,15 +129,24 @@ class NodeRegistry
         if (!$conn) {
             return false;
         }
+        if (method_exists($conn, 'getStatus') && $conn->getStatus() !== TcpConnection::STATUS_ESTABLISHED) {
+            return false;
+        }
 
         $payload = json_encode([
             'event' => $event,
             'data' => $data,
             'timestamp' => time(),
         ]);
+        if ($payload === false) {
+            return false;
+        }
 
-        $conn->send($payload);
-        return true;
+        try {
+            return $conn->send($payload) !== false;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**

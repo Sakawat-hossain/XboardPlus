@@ -133,6 +133,10 @@ class Server extends Model
         'u' => 'integer',
         'd' => 'integer',
         'machine_id' => 'integer',
+        'supports_report_id' => 'boolean',
+        'supports_sync_ack' => 'boolean',
+        'supports_device_leases' => 'boolean',
+        'last_sync_success_at' => 'integer',
     ];
 
     private const MULTIPLEX_CONFIGURATION = [
