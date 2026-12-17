@@ -196,16 +196,24 @@ class PaymentWebhookTest extends TestCase
         $this->assertSame('GW-CALLBACK-1', $order->fresh()->callback_no);
         $this->assertSame(1, PaymentLedger::where('order_id', $order->id)->count());
 
-        // 2. Duplicate replay of exact same callback_no is idempotent (no second credit or reconciliation flag).
+        // 2. Duplicate replay of exact same callback_no is idempotent (records one DUPLICATE_IGNORED row, no second credit or reconciliation flag).
         $this->post($url, $signEpay('GW-CALLBACK-1'))->assertOk()->assertSee('success');
         $this->assertSame(1000, (int) $user->fresh()->balance);
-        $this->assertSame(1, PaymentLedger::where('order_id', $order->id)->count());
+        $this->assertSame(2, PaymentLedger::where('order_id', $order->id)->count());
+        $this->assertSame(1, PaymentLedger::where('order_id', $order->id)->where('outcome', PaymentLedger::OUTCOME_LATE_BALANCE_CREDIT)->count());
+        $this->assertSame(1, PaymentLedger::where('order_id', $order->id)->where('outcome', PaymentLedger::OUTCOME_DUPLICATE_IGNORED)->count());
+
+        // 3rd replay of exact same callback_no produces no extra ledger row.
+        $this->post($url, $signEpay('GW-CALLBACK-1'))->assertOk()->assertSee('success');
+        $this->assertSame(2, PaymentLedger::where('order_id', $order->id)->count());
 
         // 3. Second distinct real callback on terminal order is recorded for reconciliation instead of silent drop.
         $this->post($url, $signEpay('GW-CALLBACK-2'))->assertOk()->assertSee('success');
         $this->assertSame(1000, (int) $user->fresh()->balance);
-        $this->assertSame(2, PaymentLedger::where('order_id', $order->id)->count());
-        $this->assertTrue(PaymentLedger::where('callback_no', 'GW-CALLBACK-2')->firstOrFail()->reconciliation_required);
+        $this->assertSame(3, PaymentLedger::where('order_id', $order->id)->count());
+        $reconRow = PaymentLedger::where('callback_no', 'GW-CALLBACK-2')->firstOrFail();
+        $this->assertSame(PaymentLedger::OUTCOME_RECONCILIATION_REQUIRED, $reconRow->outcome);
+        $this->assertSame(PaymentLedger::RECON_PENDING, $reconRow->reconciliation_status);
 
         // 4. Commission payout MUST NOT run on cancelled orders even when commission_status == 1.
         $this->assertSame(0, Artisan::call('check:commission'));

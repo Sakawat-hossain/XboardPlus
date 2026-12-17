@@ -178,6 +178,7 @@ class PlanLimitsAndGiftCardTest extends TestCase
             'password' => bcrypt('secret'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
+            'plan_id' => 1,
             'group_id' => $group->id,
             'expired_at' => time() + 3600,
             'transfer_enable' => 1073741824,
@@ -206,7 +207,18 @@ class PlanLimitsAndGiftCardTest extends TestCase
             'protocol_settings' => ['device_identity' => 'opaque_relay'],
         ]);
 
-        // Legacy SNAT relay node + hidden show=0 parent on same host/port triggers known legacy relay IP rejection.
+        // Legacy SNAT relay node + hidden show=0 parent triggers known legacy relay IP rejection.
+        $hiddenBackend = Server::create([
+            'name' => 'Hidden Backend',
+            'type' => 'vmess',
+            'host' => '198.51.100.88',
+            'port' => 10443,
+            'server_port' => 10443,
+            'rate' => 1,
+            'group_ids' => [(string) $group->id],
+            'show' => false,
+            'enabled' => true,
+        ]);
         Server::create([
             'name' => 'Relay Front',
             'type' => 'vmess',
@@ -214,19 +226,9 @@ class PlanLimitsAndGiftCardTest extends TestCase
             'port' => 10443,
             'server_port' => 10443,
             'rate' => 1,
+            'parent_id' => $hiddenBackend->id,
             'group_ids' => [(string) $group->id],
             'show' => true,
-            'enabled' => true,
-        ]);
-        Server::create([
-            'name' => 'Hidden Backend',
-            'type' => 'vmess',
-            'host' => '198.51.100.77',
-            'port' => 10443,
-            'server_port' => 10443,
-            'rate' => 1,
-            'group_ids' => [(string) $group->id],
-            'show' => false,
             'enabled' => true,
         ]);
 
@@ -238,18 +240,20 @@ class PlanLimitsAndGiftCardTest extends TestCase
         $this->assertFalse($svc->apply($opaqueNode, 'claim', $user->id, '203.0.113.10', $lease, $user));
         $this->assertFalse($svc->apply($normalNode, 'claim', $user->id, '198.51.100.77', $lease, $user));
 
-        // Unlimited users are permitted on opaque relay (no Redis needed when testing Redis-free failure assertions, and mock Redis if called).
+        // Positive control for limited user on normal node, plus unlimited user permitted on opaque relay.
         $uUnlim = User::withoutEvents(fn () => User::create([
             'email' => 'lease-unlim@example.test',
             'password' => bcrypt('secret'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
+            'plan_id' => 1,
             'group_id' => $group->id,
             'expired_at' => time() + 3600,
             'transfer_enable' => 1073741824,
             'device_limit' => 0,
         ]));
-        Redis::shouldReceive('eval')->once()->andReturn(1);
+        Redis::shouldReceive('eval')->twice()->andReturn(1);
+        $this->assertTrue($svc->apply($normalNode, 'claim', $user->id, '203.0.113.10', $lease, $user));
         $this->assertTrue($svc->apply($opaqueNode, 'claim', $uUnlim->id, '203.0.113.10', $lease, $uUnlim));
     }
 }

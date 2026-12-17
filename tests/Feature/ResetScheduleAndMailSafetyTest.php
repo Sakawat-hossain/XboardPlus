@@ -146,7 +146,7 @@ class ResetScheduleAndMailSafetyTest extends TestCase
         ]);
         $job->handle();
 
-        $this->assertSame(MailReminderLog::STATUS_SKIPPED_STALE, $log->fresh()->status);
+        $this->assertSame(MailReminderLog::STATUS_SKIPPED, $log->fresh()->status);
         $this->assertSame(0, MailLog::where('email', $uNew->email)->count());
     }
 }

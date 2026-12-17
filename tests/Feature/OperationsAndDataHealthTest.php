@@ -46,6 +46,7 @@ class OperationsAndDataHealthTest extends TestCase
             'admin_id' => 1,
             'action' => 'old.op',
             'method' => 'POST',
+            'uri' => '/admin/old',
             'ip' => '127.0.0.1',
             'created_at' => $oldTs,
             'updated_at' => $oldTs,
@@ -172,7 +173,9 @@ class OperationsAndDataHealthTest extends TestCase
         $this->assertTrue((bool) $node->supports_device_leases);
 
         $compat = app(SystemController::class)->nodeCompatibility()->getData(true);
-        $this->assertSame(1, $compat['data']['nodes']['total']);
-        $this->assertSame(1, $compat['data']['nodes']['sync_ack_ready']);
+        $this->assertCount(1, $compat['data']['nodes']);
+        $this->assertSame('v1.2.3', $compat['data']['nodes'][0]['agent_version']);
+        $this->assertTrue($compat['data']['nodes'][0]['supports_sync_ack']);
+        $this->assertCount(1, $compat['data']['machines']);
     }
 }

@@ -101,12 +101,12 @@ class DataHealthService
             'method' => $dryRun ? 'DRY_RUN' : 'POST',
             'uri' => 'system/dataHealth/pruneSessions',
             'ip' => $ip,
-            'request_data' => [
+            'request_data' => json_encode([
                 'retention_days' => $days,
                 'dry_run' => $dryRun,
                 'matched' => $matched,
                 'deleted' => $deleted,
-            ],
+            ], JSON_UNESCAPED_UNICODE),
             'created_at' => now()->timestamp,
         ]);
 

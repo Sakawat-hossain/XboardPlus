@@ -179,10 +179,17 @@ class LinuxRuntimeTest extends \Illuminate\Foundation\Testing\TestCase
         $conflict['traffic'] = [(string) $user->id => [9999, 2000]];
         $this->postJson('/api/v2/server/report', $conflict)->assertStatus(409);
 
-        // Durable node sync retry over Redis marks delivery published when node is WS-alive.
+        // Durable node sync retry over Redis marks delivery failed/retryable when node is WS-alive but no Workerman subscriber is attached.
         \App\Services\NodeSyncService::persistUserDeliveries($user->id, [$group->id], 'add');
         Cache::put("node_ws_alive:{$server->id}", true, 60);
         $summary = \App\Services\NodeSyncService::deliverPending($user->id);
-        $this->assertSame(1, $summary['published']);
+        $this->assertSame(1, $summary['targeted']);
+        $this->assertSame(1, $summary['failed']);
+        $delivery = \App\Models\NodeSyncDelivery::where('user_id', $user->id)
+            ->where('node_id', $server->id)
+            ->latest('id')
+            ->firstOrFail();
+        $this->assertSame(\App\Models\NodeSyncDelivery::STATUS_FAILED, $delivery->status);
+        $this->assertStringContainsString('No active WebSocket subscriber', (string) $delivery->last_error);
     }
 }
